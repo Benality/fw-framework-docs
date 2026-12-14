@@ -299,9 +299,7 @@ The settings are in `resources/[framework]/fw_core/shared/config.lua`, on `FwCor
 
 `map.revealAgainMs` is how long to wait, in milliseconds, after the character is chosen before the fog is set again. The character menu puts the fog back, so this runs a second time. It starts at 4000.
 
-`population.npcs` lets ambient and scenario humans, plus random and moving wagons, spawn when it is `true`. `false` sets those densities to `0` every frame (ambient and scenario ped density stay at `1`, same as DeadLetter `rsg-essentials`). Shop clerks and other peds a script creates still appear. It starts at `false`.
-
-`population.animals` lets ambient and scenario animals spawn when it is `true`. `false` sets animal densities to `0`. It starts at `true`.
+`population.density` is nine floats from `0.0` to `1.0`, applied every frame (same order as DeadLetter `rsg-essentials`): ambient animals, scenario animals, ambient humans, scenario humans, ambient peds, scenario peds, parked vehicles, random vehicles, vehicles. `0.0` means none of that group. The defaults zero humans, peds, and vehicles, and leave animals at `1.0`. Shop clerks and other peds a script creates still appear. Type `fw_population` in F8 to print the nine values in use.
 
 `account.defaultCharacterSlots` is how many characters a new account may create. It starts at 5. An account that already has a number in the database keeps that number.
 
