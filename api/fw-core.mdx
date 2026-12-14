@@ -299,6 +299,10 @@ The settings are in `resources/[framework]/fw_core/shared/config.lua`, on `FwCor
 
 `map.revealAgainMs` is how long to wait, in milliseconds, after the character is chosen before the fog is set again. The character menu puts the fog back, so this runs a second time. It starts at 4000.
 
+`population.npcs` lets ambient people, scenario people, and ambient wagons spawn when it is `true`. `false` keeps them off. Shop clerks and other peds a script creates still appear. It starts at `false`.
+
+`population.animals` lets ambient and scenario animals spawn when it is `true`. `false` keeps them off. It starts at `true`.
+
 `account.defaultCharacterSlots` is how many characters a new account may create. It starts at 5. An account that already has a number in the database keeps that number.
 
 `account.defaultRole` is the label stored on a new account. It starts at `user`. It does not grant staff. Staff is [fw_admin](/api/fw-admin).
@@ -315,7 +319,7 @@ The settings are in `resources/[framework]/fw_core/shared/config.lua`, on `FwCor
 - `failed` is shown when the account could not be loaded.
 - `unknownName` is stored when the name they joined with is empty.
 
-A blank join or ban sentence warns once in the server window, and the player sees that the message could not be read. A bad time pattern puts the unix time in the ban sentence. A bad slot count stays at 5, a bad role stays at `user`, and a bad map delay stays at 4000. Debug lines stay on the `fw_core_debug` convar. Set that in the server window. It does not live in this file.
+A blank join or ban sentence warns once in the server window, and the player sees that the message could not be read. A bad time pattern puts the unix time in the ban sentence. A bad slot count stays at 5, a bad role stays at `user`, and a bad map delay stays at 4000. A bad `population.npcs` or `population.animals` value warns once and leaves that group alone. Debug lines stay on the `fw_core_debug` convar. Set that in the server window. It does not live in this file.
 
 ## Server window
 
