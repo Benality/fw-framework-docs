@@ -299,9 +299,11 @@ The settings are in `resources/[framework]/fw_core/shared/config.lua`, on `FwCor
 
 `map.revealAgainMs` is how long to wait, in milliseconds, after the character is chosen before the fog is set again. The character menu puts the fog back, so this runs a second time. It starts at 4000.
 
-`population.npcs` lets ambient people, scenario people, and ambient wagons spawn when it is `true`. `false` keeps them off, and the client also clears ambient people that already spawned. Shop clerks and other peds a script creates (mission entities) still appear. It starts at `false`.
+`population.npcs` lets ambient people, scenario people, and ambient wagons spawn when it is `true`. `false` keeps their density at zero every frame, turns off ambient road traffic, and periodically clears ambient population around the player. Shop clerks and other peds a script creates still appear. It starts at `false`.
 
-`population.animals` lets ambient and scenario animals spawn when it is `true`. `false` keeps them off the same way. It starts at `true`.
+`population.animals` lets ambient and scenario animals spawn when it is `true`. `false` keeps their density at zero the same way. It starts at `true`.
+
+`population.clearRadius` is how far around the player that ambient clear reaches, in metres. It starts at `120`. `population.clearIntervalMs` is how often the clear runs while something is suppressed, in milliseconds. It starts at `2000`. The clear uses the game ambient-population flag, so wildlife inside that radius can vanish briefly when only people are off, then return under animal density.
 
 `account.defaultCharacterSlots` is how many characters a new account may create. It starts at 5. An account that already has a number in the database keeps that number.
 
