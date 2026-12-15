@@ -134,6 +134,30 @@ CREATE TABLE IF NOT EXISTS `fw_characters` (
 
 **Calls**: [`fw_characters`](/api/fw-characters). The fields you get back are the [character record](/api/fw-characters#character-record).
 
+## `fw_map_explored`
+
+Created by `fw_core` from `resources/[framework]/fw_core/sql/map_explored.sql`. One row per character. It stores the minimap cells that character has uncovered while fog of war is on. Do not write this table from your script.
+
+```sql
+CREATE TABLE IF NOT EXISTS `fw_map_explored` (
+  `character_id` int unsigned NOT NULL,
+  `cells` longtext NOT NULL,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`character_id`),
+  CONSTRAINT `fk_fw_map_explored_character`
+    FOREIGN KEY (`character_id`) REFERENCES `fw_characters` (`id`)
+    ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci ROW_FORMAT=DYNAMIC;
+```
+
+| Column | Meaning |
+| --- | --- |
+| `character_id` | `fw_characters.id`. Primary key. Deleting the character deletes the row. |
+| `cells` | JSON list of cell keys such as `"12:-4"`. Each key is one explored grid cell. |
+| `updated_at` | Last save time. |
+
+**Calls**: map explore settings on [`fw_core`](/api/fw-core).
+
 ## A table of your own
 
 A resource that stores something for a character should follow this shape:

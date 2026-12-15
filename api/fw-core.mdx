@@ -299,6 +299,8 @@ The settings are in `resources/[framework]/fw_core/shared/config.lua`, on `FwCor
 
 `map.revealAgainMs` is how long to wait, in milliseconds, after the character is chosen before the fog is set again. The character menu puts the fog back, so this runs a second time. It starts at 4000.
 
+When `map.reveal` is `false`, `map.explore` can save what that character has uncovered and put it back on the next login. `explore.enabled` turns that on. `explore.cellSize` is the size of one saved cell, in metres. `explore.sampleMs` is how often the client records where they stand. `explore.flushMs` is how often new cells are written. `explore.sampleRing` is how many cells around the player count as explored on each sample. Progress is stored per character in `fw_map_explored`, not per account.
+
 `population.density` holds named floats from `0.0` to `1.0`, applied every frame: `ambientAnimals`, `scenarioAnimals`, `ambientHumans`, `scenarioHumans`, `ambientPeds`, `scenarioPeds`, `parkedVehicles`, `randomVehicles`, and `vehicles`. `0.0` means none of that group. The defaults zero humans, peds, and vehicles, and leave animals at `1.0`. Shop clerks and other peds a script creates still appear. Type `fw_population` in F8 to print the values in use.
 
 `account.defaultCharacterSlots` is how many characters a new account may create. It starts at 5. An account that already has a number in the database keeps that number.
