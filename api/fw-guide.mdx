@@ -1,35 +1,44 @@
 ---
 title: "fw_guide"
-description: "Runs on the client. This is the help screen. Type /guide to open it. Type /guide again, or press Escape, to close it."
+description: "The in-game /guide help screen, and the exports that open and close it."
 ---
 
-Runs on the client. This is the help screen. Type `/guide` to open it. Type `/guide` again, or press Escape, to close it.
+## Overview
 
-The subjects written for a player are the [player guide](/player). This page is how the screen is filled in, and the calls that open it.
+`fw_guide` is the client-side help screen players open with `/guide`. It runs entirely on the client
+and has no dependency on `fw_core` — it just reads static content from `client/pages.lua` and draws
+it. Other resources can open or close it programmatically through its two exports.
 
-The first subject is the large card on the left. The next ones fill the cards on the right. The line along the bottom describes the card you are on. Enter opens that subject. Escape steps back. On the front page, Escape closes help.
+## Usage
 
-A subject opens as one of two screens.
+Pressing `/guide` opens the help screen. Pressing `/guide` again, or pressing Escape, closes it.
 
-A reading page is the Player screen. The title at the top is the card you opened. The writing is in up to three columns. Up and down scroll it. The corner says SCROLL and BACK.
+Navigation works across two kinds of screens:
 
-A card row is the Roles screen. The pictures sit in a line, with a title and a short line under each one. Left and right move the red frame. Enter opens that card's reading page. Activities uses this screen.
+- **A reading page** — the article view. The title at the top is the subject you opened, and the body
+  text is laid out in up to three columns. Up and Down scroll it. The corner shows `SCROLL` and
+  `BACK`.
+- **A card row** — a horizontal row of picture cards, each with a title and a short line underneath.
+  Left and Right move the selection. Enter opens that card's reading page. The Activities topic uses
+  this screen.
 
-Both are filled in from `client/pages.lua`. The first entry is the large card. `screen = 'article'` is the reading page. `screen = 'row'` is the card row.
+The first entry is always a large card on the left; the rest fill cards on the right. The line along
+the bottom describes whichever card is currently selected. Enter opens the highlighted subject,
+Escape steps back one level, and Escape on the front page closes help entirely.
 
-A column is a list of blocks. A block is one of these:
+The topics currently written up cover:
 
-- `heading` — the small capital line, such as Satchel.
-- `body` — the paragraph under it.
-- `rule` — a thin line between two paragraphs.
-- `icons` — a row of circles. The names that draw are `heart`, `bolt`, `cross`, `bag`, and `swap`.
-- `image` — a worn picture. `art` is the file name in `html/art`, without `.svg`. `caption` is the line under it.
+- Satchel — see [fw_satchel](/api/fw-satchel)
+- Trade — see [fw_trade](/api/fw-trade)
+- Money — see [fw_money](/api/fw-money)
+- Shops — see [fw_stores](/api/fw-stores)
+- Weapons — see [fw_weapons](/api/fw-weapons)
+- Characters — see [fw_characters](/api/fw-characters)
+- HUD — see [fw_hud](/api/fw-hud)
 
-A row card uses `title`, `blurb`, and `art`. Give it `columns` when Enter should open a reading page.
+## Developer Guide
 
-## Exports
-
-Both run on the client.
+Both exports run on the client.
 
 ### Open
 
@@ -55,4 +64,22 @@ exports.fw_guide:Close()
 exports.fw_guide:Close()
 ```
 
-`/guide` is a client command. It takes no arguments. A script should call `Open` or `Close` instead of running the command for the player.
+`/guide` itself is a client command that takes no arguments. A script that needs to open or close the
+screen programmatically should call `Open` or `Close` directly rather than simulating the command.
+
+### Content model
+
+Pages are authored in `client/pages.lua`. The first entry in the file is the large front card.
+`screen = 'article'` marks a reading page; `screen = 'row'` marks a card row.
+
+A reading page's body is a list of columns, and each column is a list of blocks. A block is one of:
+
+- `heading` — a small capitalized line, e.g. "Satchel".
+- `body` — a paragraph of text under a heading.
+- `rule` — a thin divider between two paragraphs.
+- `icons` — a row of icon circles. Supported names are `heart`, `bolt`, `cross`, `bag`, and `swap`.
+- `image` — an illustration. `art` is the file name (without `.svg`) in `html/art`; `caption` is the
+  line shown under it.
+
+A card-row entry uses `title`, `blurb`, and `art`. Add a `columns` table to it when Enter should open
+a reading page for that card.

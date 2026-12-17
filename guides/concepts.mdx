@@ -1,0 +1,95 @@
+---
+title: "Core concepts"
+description: "Server vs. client, source, nil, snapshots, and the fw_core check-in pattern — referenced from every resource page instead of repeated on each one."
+---
+
+Every resource page in [Resources](/api) assumes you already know the handful of patterns on this
+page. Read it once, then jump straight to the resource you need.
+
+## Server and client
+
+A RedM resource can run scripts on two sides, declared in `fxmanifest.lua`:
+
+- **Server scripts** run once, on the machine hosting the game server. Players never see this
+  code or its data directly.
+- **Client scripts** run once *per player*, on that player's machine.
+
+Each resource page marks which side an export, event, or command runs on. Calling a server-only
+export from a client script (or vice versa) fails — there's no cross-side fallback.
+
+## `source`
+
+On the server, `source` is the numeric client ID of the player who triggered the current event or
+command. It is **not stable across sessions** — a player gets a new `source` every time they
+reconnect. If you need an identifier that survives reconnects, store the account ID or character
+ID instead (see [fw_core](/api/fw-core) and [fw_characters](/api/fw-characters)).
+
+## `nil` returns
+
+An export that can't find what you asked for returns `nil` rather than throwing. This is
+deliberate — a missing player, item, or record is a normal outcome (they disconnected, it was
+already used, etc.), not an error condition. Always check for `nil` before using the result:
+
+```lua
+local player = exports.fw_core:GetPlayer(source)
+if player == nil then
+    return
+end
+```
+
+## Snapshots don't save
+
+Exports that return game or account state (`GetPlayer`, `GetCash`, `GetKit`, and similar) return a
+**snapshot** — a plain table copied out at the moment you called it. Mutating that table has no
+effect on the stored data. Every resource that owns persisted state exposes a matching write call
+(`AddCash`/`RemoveCash`, the weapons exports, etc.) — use that instead.
+
+## The `fw_core` check-in
+
+Every `fw_*` resource depends on [fw_core](/api/fw-core) and must register with it before using
+any other framework export. This is a two-step pattern:
+
+1. **Wait for readiness.** `fw_core` can report as started while it's still finishing setup (for
+   example, still creating the player table). Poll `IsReady()` instead of checking once:
+
+   ```lua
+   CreateThread(function()
+       local timeoutAt = GetGameTimer() + 120000
+       while not exports.fw_core:IsReady() do
+           if GetGameTimer() >= timeoutAt then
+               print('[my_resource] fw_core did not become ready')
+               return
+           end
+           Wait(100)
+       end
+       -- ready: register next
+   end)
+   ```
+
+2. **Register your required API version.** `fw_core`'s version (`fxmanifest.lua`'s `version`, e.g.
+   `1.1.0`) has an API number — the first digit. Pass the API number your script was written
+   against, not your resource's name:
+
+   ```lua
+   local ok, err = exports.fw_core:RegisterResource(1)
+   if not ok then
+       Logger:Error(err, { prefix = 'my_resource' })
+       return
+   end
+   ```
+
+   If the server's API number ever moves ahead of the one you registered, the call fails loudly
+   with a line naming both numbers, instead of your script breaking silently later.
+
+The full walkthrough, as a complete resource, is [Write a script](/guides/first-resource).
+
+## Logging
+
+Always log through `vorp_lib`'s `Logger` (`Import('logger').Logger`), never `print`:
+
+- `Logger:Error` — something failed.
+- `Logger:Warn` — something was refused or cancelled.
+- `Logger:Info` — a normal result.
+
+Pass `{ source = src }` when the line is about one player, and always pass
+`{ prefix = 'your_resource_name' }` last.

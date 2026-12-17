@@ -1,21 +1,58 @@
 ---
 title: "vorp_lib"
-description: "Runs on the client. This page is the loading prompt, the revolver cylinder at the bottom right, a map blip, and copying a line to the clipboard...."
+description: "The shared scripting library every fw_* resource imports for entity, blip, and prompt helpers, logging, and other common infrastructure."
 ---
 
-Runs on the client. This page is the loading prompt, the revolver cylinder at the bottom right, a map blip, and copying a line to the clipboard. The game has one of these prompts. Starting it again only changes the words.
+## Overview
 
-`vorp_lib` has to be started before the script that calls it.
-
-## SpinnerStart
+`vorp_lib` is the shared scripting library the framework builds on — despite the name, it is **not**
+VORP Core. It's reused here purely for its infrastructure: entity/blip/prompt helpers, logging, OOP
+helpers, asset streaming, and command registration. It sits below [fw_core](/api/fw-core) in the
+dependency chain, and every `fw_*` resource imports it directly:
 
 ```lua
---- Shows the loading prompt. A string is the words. A table may also set how long it stays, in milliseconds.
---- No duration means it stays until SpinnerStop. Returns nil.
+shared_scripts { '@vorp_lib/import.lua' }
+```
+
+`vorp_lib` has to be started before any resource that imports it.
+
+## Usage
+
+Nothing on this page is used directly by a player or an admin — `vorp_lib` has no UI or command of
+its own. Every other `fw_*` resource imports it and calls into it for a handful of common jobs:
+
+- **Loading prompt.** `SpinnerStart`/`SpinnerStop` show and hide the game's single loading
+  indicator (the spinning cylinder with a line of text) whenever a resource needs to tell the
+  player something is in progress.
+- **Map blips.** The `Blips` module creates marks on the map, with optional hover/selection cards
+  and proximity-based create/remove behavior.
+- **Clipboard.** `copyToClipBoard` puts a line of text on the player's clipboard — used, for
+  example, by the admin menu when an admin copies their current coordinates.
+- **Logging.** The `Logger` module is the logging convention used across every resource in the
+  framework (see [Core concepts](/guides/concepts)).
+
+## Developer Guide
+
+### SpinnerStart
+
+```lua
 ---@param data string|table|nil
 ---@return nil
 exports.vorp_lib:SpinnerStart(data)
 ```
+
+Shows the loading prompt. Runs on the client.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `data` | `string \| table \| nil` | A string sets the prompt's text. A table may set `text` and `duration` (see below). |
+
+When `data` is a table:
+
+| Field | Type | Description |
+|---|---|---|
+| `text` | `string` | The line shown next to the spinner. |
+| `duration` | `number` | How long the prompt stays visible, in milliseconds. Omit it to leave the prompt open until you call `SpinnerStop`. |
 
 ```lua
 exports.vorp_lib:SpinnerStart('Opening')
@@ -25,59 +62,86 @@ exports.vorp_lib:SpinnerStart('Opening')
 exports.vorp_lib:SpinnerStart({ text = 'Opening', duration = 2000 })
 ```
 
-`text` is the line next to the cylinder. `duration` is how many milliseconds until it goes away on its own. Leave `duration` out when your own code decides when it is finished, then call `SpinnerStop`.
+There is only one loading prompt in the game; calling `SpinnerStart` again just replaces its text.
 
-## SpinnerStop
+### SpinnerStop
 
 ```lua
---- Hides the loading prompt.
 ---@return nil
 exports.vorp_lib:SpinnerStop()
 ```
 
+Hides the loading prompt. Runs on the client. Call it whenever the operation the spinner was
+tracking finishes or is cancelled — calling it when nothing is showing is safe.
+
 ```lua
 exports.vorp_lib:SpinnerStop()
 ```
 
-Call this when the wait is over, including when the player cancels it. Stopping when nothing is showing is safe.
-
-## copyToClipBoard
+### copyToClipBoard
 
 ```lua
---- Copies one line onto the player's clipboard. Returns nil.
---- A value that is not text is ignored.
 ---@param text string
 ---@return nil
 exports.vorp_lib:copyToClipBoard(text)
 ```
 
+Copies a line of text to the player's clipboard. Runs on the client.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `text` | `string` | The exact text the player can paste. Non-string values are ignored. |
+
 ```lua
 exports.vorp_lib:copyToClipBoard('vector4(-324.16, 803.62, 117.88, 272.93)')
 ```
 
-Call this from the client. `text` is the exact line they can paste. The admin menu uses it when an admin copies where they are standing.
+### Blips
 
-## Blips
-
-A blip is a mark on the map. You create it from the client, in the resource that owns the place. `Import` loads the blip module from `vorp_lib`. `vorp_lib` has to be started first.
-
-`Options.card` is the card that opens when the player hovers that blip on the map. Selecting the blip keeps the card open and writes `footer` on the line that usually names the town. Hovering does not change that line. A blip with no `card` is the same mark as before.
-
-`Options.range` is how close the player must be, in metres, before a coords blip exists. Inside that distance the mark is created. It stays up until the player is 20 metres past it, so it does not flicker on the edge, and then it is removed. Walk back inside the range and it is created again, card included. Leave `range` out and the mark stays on the map. Range applies to a coords blip. An entity, area, or radius blip ignores it.
-
-```lua
---- Puts a mark on the map. Options.card opens when the player hovers that mark.
---- The blip is what you keep. Call :Remove() on it when the place is gone.
----@param blipType string coords, entity, area, or radius
----@param params table the style, the place, and Options
----@return table blip
-Blips:Create(blipType, params)
-```
+A blip is a mark on the map. Create it from the client, in whichever resource owns the place it
+represents. Load the module with `Import` after `vorp_lib` has started:
 
 ```lua
 local module = Import({ 'blips' })
 local Blips = module.Blips
+```
 
+```lua
+---@param blipType string "coords", "entity", "area", or "radius"
+---@param params table the blip's style, position/target, and Options
+---@return table blip
+Blips:Create(blipType, params)
+```
+
+| Parameter | Type | Description |
+|---|---|---|
+| `blipType` | `string` | `"coords"`, `"entity"`, `"area"`, or `"radius"`. |
+| `params` | `table` | The blip's style/position/target plus an `Options` table. |
+
+**Return value:** the created blip object. Hold onto it — call `blip:Remove()` on it when the place
+it marks is gone. Removing a blip also closes its card if one is open; restarting the resource that
+created it has the same effect.
+
+#### Options
+
+| Field | Type | Description |
+|---|---|---|
+| `range` | `number` | Only for `"coords"` blips. Distance in meters the player must be within before the mark is created. The mark stays up until the player is 20 meters past the range (to avoid flicker at the edge), then is removed; walking back inside recreates it, card included. Omit it to keep the mark on the map permanently. Ignored by `"entity"`, `"area"`, and `"radius"` blips. |
+| `card` | `table \| nil` | The card shown when the player interacts with the blip on the map. Omit it and the blip behaves like a plain mark with no card. |
+
+#### card fields
+
+| Field | Type | Description |
+|---|---|---|
+| `type` | `string` | Must be `"map_card_mission"`. Any other value is ignored (the card is skipped, the blip still appears, and a warning is logged to the player's F8 console). |
+| `title` | `string` | The card's large title line. Omitted means the line is blank. |
+| `subtitle` | `string` | The smaller line under the title. |
+| `description` | `string` | The card body. Use `~n~` for a line break. |
+| `footer` | `string` | Shown after the player selects (not just hovers) the blip — typically the region name. |
+| `txd` | `string` | Texture dictionary for the card's image, e.g. `map_card_val_generalstore`. Omit it for a card with no image. |
+| `txn` | `string` | Texture name within `txd`. |
+
+```lua
 Blips:Create('coords', {
     Blip = joaat('BLIP_STYLE_SHOP'),
     Pos = vector3(-324.16, 803.62, 117.88),
@@ -99,6 +163,13 @@ Blips:Create('coords', {
 })
 ```
 
-`type` has to be `map_card_mission`. Any other word is skipped, the blip still appears, and the player's console (F8) shows a warning. `title` is the large line. Leave it out and that line is empty. `subtitle` is the smaller line under the title. `description` is the body. `~n~` starts a new line in that body. `footer` is the region line after the player selects the blip. `txd` is the picture's texture dictionary, such as `map_card_val_generalstore`. Leave `txd` out and the card has no picture. `txn` is the texture name inside that dictionary. The store sample uses `image`.
+### Logger
 
-Removing the blip closes its card. Restarting the resource does the same.
+Every resource logs through `vorp_lib`'s `Logger` rather than `print`. See
+[Core concepts](/guides/concepts) for the full convention (levels, `source`, and `prefix`):
+
+```lua
+local Logger = Import('logger').Logger
+
+Logger:Info('Loaded', { prefix = 'my_resource' })
+```

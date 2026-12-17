@@ -1,73 +1,153 @@
 ---
 title: "fw_satchel"
-description: "Runs on the client. There is no code on the server. This is the bag screen. It draws the grid from fw_inventory and the loadout from fw_weapons."
+description: "The client-only bag screen that draws the satchel grid, pouches, parcels, and weapon loadout, backed by fw_inventory and fw_weapons."
 ---
 
-Runs on the client. There is no code on the server. This is the bag screen. It draws the grid from [fw_inventory](/api/fw-inventory) and the loadout from [fw_weapons](/api/fw-weapons).
+## Overview
 
-It has no exports and no state bag. Give an item, open a chest, or define an item with the calls on the inventory page. Read the equipped weapons with `GetKit` on the weapons page. This page exists so you know which messages the screen is already listening for, and which call to use instead of sending your own.
+`fw_satchel` is the player-facing bag screen — the tetris-style grid UI, pouch and parcel windows,
+and weapon loadout panel the player actually sees and drags items around in. It runs entirely on
+the client; there's no server-side code in this resource. It draws the satchel grid and item
+catalog from [fw_inventory](/api/fw-inventory) and the equipped-weapon loadout from
+[fw_weapons](/api/fw-weapons), and it has no exports of its own — its surface is the client/server
+event wire protocol documented below. [fw_trade](/api/fw-trade) and [fw_stores](/api/fw-stores)
+both extend this same screen rather than drawing their own UI.
 
-The player opens the bag with `B`, or `/satchel`. How the filters, pouches, and Give work is on the [satchel](/player/satchel) page. `B`, Escape, Backspace, or Tab closes the bag, the gunbelt, and an open chest or pouch. During a trade, those same keys decline the trade. That flow is on [fw_trade](/api/fw-trade). Give is not on the menu during a trade.
+## Usage
 
-Resting on a pile draws a red tile behind the picture. The switch is `highlightPile` in `resources/[framework]/fw_satchel/shared/config.lua`. `true` draws that tile. `false` leaves it off. Another script does not call this. Change the value, then restart `fw_satchel`.
+### Opening the bag
 
-## Trade screen
+Press `B`, or type `/satchel`, to open the bag. `/satchel` is a client command that toggles the
+screen — closes it if already open, otherwise asks the server for the current contents. It takes
+no arguments. `B`, Escape, Backspace, or Tab all close the bag, the gunbelt panel, and any open
+chest or pouch together. During a trade, those same keys decline the trade instead (see
+[fw_trade](/api/fw-trade)) — Give is also removed from the menu while a trade is open.
 
-`fw_trade` asks this screen to show the bag with two offer grids beside it. The events stay on the client. Your script should not send them. Start a trade with the prompt or `/trade`, described on [fw_trade](/api/fw-trade). `/tradeui` opens the same screen with nobody else in it, so you can look at the layout. Escape closes that preview.
+Hovering an item shows its name in a tooltip; right-clicking opens its context menu. Dragging a
+placement shows green cells where it fits and red where it doesn't; press `R` to rotate it if the
+item supports rotation. Dropping a stack onto a matching stack (same item, same metadata, room
+left under its `stack` limit) combines them — weapons never combine. Double-click uses the item, or
+shows a "cannot be used" message if nothing registered a use handler for it. Resting on a pile can
+optionally draw a highlight tile behind it — controlled by the `highlightPile` flag in
+`resources/[framework]/fw_satchel/shared/config.lua` (no export toggles this; change the value and
+restart `fw_satchel`).
 
-| Event | What the screen does with it |
+### Weapon loadout and gunbelt
+
+The kit button on the left of the bag opens a row of equip slots beneath the grid; it stays closed
+until pressed, and the bottom satchel row stays free so you always have somewhere to set an item.
+The "Kit" category filter keeps weapons and ammo visible together on the grid. Equip mechanics —
+slot order, the gunbelt/offhand holster requirements, ammo loading and unloading — are documented
+in full on [fw_weapons](/api/fw-weapons); this screen is just the UI for them. Right-clicking a
+filled loadout slot offers Inspect and Clean exactly as described there.
+
+### Pouches
+
+The gunbelt and each open pouch is its own draggable window (drag its title bar to move it); up to
+three pouches can be open simultaneously. The "container" category filter on the left shows which
+bag items are pouches. Right-click a pouch and choose **Open** to show its panel beside the bag. A
+pouch can't be nested inside a chest or another pouch — attempting it shows
+`A container cannot go in there.`
+
+Dragging an entire pile onto a pouch's icon (without opening it) deposits the whole pile — the
+pouch must accept that item's category and have room, either in an existing open pile of the same
+item or an empty cell. Split the pile first if you want to deposit less than the whole stack.
+
+- **Discard** permanently destroys a pouch and everything inside it.
+- **Drop** sets the pouch on the ground with its contents intact; anyone nearby can pick it up or
+  open it in place.
+- A pouch still holding dollars refuses Discard and Drop with `Empty the bag first.` — take the
+  dollars out first.
+
+Dollars dragged into a pouch you're still carrying still count toward spendable cash; see
+[fw_money](/api/fw-money) and its Usage section for the full behavior of dollar piles, including
+the money-bag drop/discard rules. Giving or trading a pouch (or a pile inside one) works through
+[fw_trade](/api/fw-trade).
+
+### Parcels
+
+A parcel is a pouch the player can only take items *out of* — used for starter packages or any
+pre-packed handout. It opens the same way as a pouch; dragging something from the bag back into a
+parcel is refused with `You can only take things out of that.` When the last item leaves a parcel,
+it's removed automatically and its panel closes. Discarding a parcel while it still holds items
+destroys those items with it (including any dollars still inside). Drop is never available on a
+parcel — attempting it returns `That cannot be dropped.` Whether a parcel can be given to another
+player or placed on a trade offer depends on how it was defined; see
+[fw_inventory](/api/fw-inventory) for the authoring side of pouches and parcels.
+
+### Rarity marks
+
+Some items carry a colored frame: green for uncommon, blue for rare, purple for epic, gold for
+legendary. Hovering the item shows the rarity word under its name. A mission item also gets a frame
+(gold, unless another rarity is set) and is permanently locked to the satchel — it can't be given,
+traded, sold, discarded, or placed in a pouch. See [fw_inventory](/api/fw-inventory) for how an
+item is authored with a rarity or marked as a mission item.
+
+### Trade and shop integration
+
+[fw_trade](/api/fw-trade) asks this screen to switch into a trade layout — the bag plus two offer
+grids side by side. Those events stay internal to the client and shouldn't be sent by another
+script; start a trade with the in-game prompt or `/trade` as described on that page. `/tradeui`
+opens the same layout with no counterpart, useful for checking the layout in isolation (Escape
+closes it).
+
+| Event | What the screen does |
 | --- | --- |
-| `fw_satchel:tradeBegin` | Opens the bag, or switches the open bag, to the trade layout. The argument is the current trade view. |
-| `fw_satchel:tradeNotice` | Shows a short reason under the grid. The trade stays open. |
+| `fw_satchel:tradeBegin` | Switches the open bag into the trade layout. Argument is the current trade view. |
+| `fw_satchel:tradeNotice` | Shows a short reason under the grid; the trade stays open. |
 | `fw_satchel:tradeEnd` | Closes the bag. |
-| `fw_satchel:shopToggle` | Opens the counter beside the bag, or closes the bag if that counter is already open. The argument is the clerk's goods. `fw_stores` sends it when the player presses Shop. The bag is the one the player is carrying. |
-| `fw_satchel:shopVisible` | The screen sends this. `true` means the counter is on screen. `false` means it just closed. Listen with `AddEventHandler`. It is not queued. Do not send it yourself. |
+| `fw_satchel:shopToggle` | Opens the shop counter beside the bag, or closes the bag if the counter's already open. Argument is the clerk's goods; sent by [fw_stores](/api/fw-stores) when the player presses Shop. |
+| `fw_satchel:shopVisible` | Sent *by* this screen (not to it) — `true` when the counter appears on screen, `false` when it closes. Listen with `AddEventHandler`; it isn't queued, so your listener must already be running. Don't send this yourself. |
 
 ```lua
 --- The counter is on screen when visible is true, and gone when it is false.
 ---@param visible boolean
----@return nil
 AddEventHandler('fw_satchel:shopVisible', function(visible)
-    -- Hide a prompt while the counter is up.
+    -- e.g. hide a prompt while the counter is up.
 end)
 ```
 
-Right-click a filled loadout slot for Inspect and Clean. That menu is only on the loadout, not on an item sitting in the bag. Inspect draws the gun and plays the inspect hold, then the bag closes. A knife, lasso, lantern, binoculars, bow, or fishing pole cannot be inspected. Clean does nothing yet.
+### Clothing while the bag is open
 
-The gunbelt sits on the left of those slots. Each kind on the character is an icon the size of one satchel cell, with the count in the corner. Hover an icon to read the name. A kind at zero is left off. Nothing on the belt shows `Nothing on the belt.` Drag a box or a bundle of arrows from the bag onto the gunbelt to load one. The gunbelt stays closed until you press its button. Closing the bag closes the gunbelt. The Kit filter on the left keeps weapons and ammo visible together.
+The bag screen also shows a row of worn clothing (hat, coat, gloves, and so on) so the player can
+toggle a piece on or off without leaving the screen. That row reads and writes through
+[fw_clothing](/api/fw-clothing)'s own exports directly — there's nothing on this page for another
+script to call. If you need to read or change what a character is wearing, use `fw_clothing`.
 
-Drag a gunbelt icon onto the satchel, or right-click it and choose Unload, to put one full box back in the bag. Those rounds come off that kind only. The bag stays open. If fewer than a full box are left, the menu says Empty. Empty clears the leftover and does not give an item. Dragging a short stack onto the satchel shows `Not a full box.` and leaves the rounds in place. If the bag cannot hold the box, nothing changes and the player sees `You cannot carry any more of those.`
+`fwInventoryBusy` on [fw_menu](/api/fw-menu) is how another menu asks this screen to stay closed
+while it's open.
 
-Use an ammo box or a bundle of arrows from the bag. That puts rounds on the character. The bag stays open. A box shows the revolver-cylinder loading prompt at the bottom right for about two seconds. Backspace closes the bag. A box that is still opening is cancelled, and the box stays in the bag. Draw the gun and press reload. Firing spends those rounds. The bag is not charged again. That is on [fw_weapons](/api/fw-weapons). Inspect uses `Inspect` on that same page. Read the belt with `GetBelt` on that page.
+## Developer Guide
 
-`fwInventoryBusy` on [fw_menu](/api/fw-menu) is how another menu asks this screen to stay closed.
+`fw_satchel` has no exports — give an item, open a chest, or define an item type through
+[fw_inventory](/api/fw-inventory); read the equipped kit through `GetKit` on
+[fw_weapons](/api/fw-weapons). This section documents the event wire protocol the screen already
+uses, so you know which messages it's listening for and which export to call instead of sending
+your own.
 
-## The command
+All events here are networked (`TriggerServerEvent`/`TriggerClientEvent`, heard with
+`RegisterNetEvent`) unless noted otherwise — see [Core concepts](/guides/concepts) for how
+networked events differ from local ones. **A new script should call the matching export instead of
+sending or listening for these events directly** — sending the screen's own event skips the
+validation the matching export already performs, or fights the screen for the same in-progress
+drag.
 
-`/satchel` is a client command, typed in chat or the console. It toggles the screen: closed if open, otherwise it asks the server to open it. It takes no arguments and returns nil. A script should not run it for the player — trigger the underlying calls on [fw_inventory](/api/fw-inventory) instead, as shown below.
+### Server → client
 
-## Events the screen uses
+Sent by [fw_inventory](/api/fw-inventory) and [fw_weapons](/api/fw-weapons), not by this resource.
 
-These go between the bag screen and the server. A new script should use the call named in the last column instead of sending or listening for the event itself. Sending the screen's own event skips the checks that call already does, or fights the screen for the same drag.
-
-An event here is networked: sent with `TriggerServerEvent` or `TriggerClientEvent`, heard with `RegisterNetEvent`. Your script hears one only if it is already running when the event is sent. A script that starts after the event went out missed it. There is no queue to catch up on later.
-
-### From the server to the client
-
-Heard with `RegisterNetEvent`. These are sent by [fw_inventory](/api/fw-inventory) and [fw_weapons](/api/fw-weapons), not by this resource.
-
-| Event | What the screen does with it | What you should use |
+| Event | What the screen does with it | Use instead |
 | --- | --- | --- |
-| `fw_inventory:opened` | Shows the bag, and a chest or pouch when one was opened. | `OpenStorage` |
-| `fw_inventory:updated` | Redraws the bag after a move. | `AddItem`, `RemoveItem`, `GetItems` |
+| `fw_inventory:opened` | Shows the bag, plus any chest or pouch that was opened. | `OpenStorage` |
+| `fw_inventory:updated` | Redraws the bag after a change. | `AddItem`, `RemoveItem`, `GetItems` |
 | `fw_inventory:definitions` | Learns item names, sizes, and pictures. | `RegisterItem`, `GetDefinition` |
-| `fw_inventory:rejected` | Shows the reason under the grid. | Read the reason your call returned |
+| `fw_inventory:rejected` | Shows the failure reason under the grid. | Read the reason your own call returned |
 | `fw_inventory:close` | Hides the bag. | Let the player close it |
-| `fw_inventory:storageClosed` | Hides one pouch when the event includes its id, or every open pouch when it does not. The bag stays up. | `CloseStorage` |
+| `fw_inventory:storageClosed` | Hides one pouch (if an id is included) or every open pouch (if not). Bag stays open. | `CloseStorage` |
 | `fw_weapons:updated` | Redraws the loadout. | `GetKit` |
-| `fw_weapons:rejected` | Shows why an equip failed. | Read `fw_weapons:rejected` on the weapons page |
+| `fw_weapons:rejected` | Shows why an equip action failed. | See [fw_weapons](/api/fw-weapons) |
 
-`fw_inventory:storageClosed` is the one a script that draws its own chest panel would listen for:
+A script drawing its own chest panel would listen for `fw_inventory:storageClosed` directly:
 
 ```lua
 RegisterNetEvent('fw_inventory:storageClosed', function(id)
@@ -75,36 +155,37 @@ RegisterNetEvent('fw_inventory:storageClosed', function(id)
 end)
 ```
 
-### From the client to the server
+### Client → server
 
-Sent with `TriggerServerEvent`. The bag screen is the thing that sends these, in response to the player dragging or clicking in the UI. A script building its own panel should call the matching export on [fw_inventory](/api/fw-inventory) or [fw_weapons](/api/fw-weapons) instead of sending the event directly — the export does the same validation the screen relies on.
+Sent by this screen in response to dragging or clicking. A script building its own panel should
+call the matching [fw_inventory](/api/fw-inventory) or [fw_weapons](/api/fw-weapons) export, which
+performs the same validation the screen relies on, instead of sending these directly.
 
-| Event | What it does | What you should use |
+| Event | What it does | Use instead |
 | --- | --- | --- |
-| `fw_inventory:open` | Asks the server for the bag. | The player presses `B` or types `/satchel` |
-| `fw_inventory:move` | Moves an item inside the bag. | The player drags it |
-| `fw_inventory:storageMove` | Moves an item inside one open pouch. The first value is that pouch's id. | The player drags it |
-| `fw_inventory:transfer` | Moves an item between the bag and a pouch, or from one open pouch to another. | The player drags it across |
-| `fw_inventory:deposit` | Puts a whole pile into a pouch in the bag. The pouch can stay closed. The pile needs a free square inside, or room on an open pile of the same item. | The player drags the pile onto the pouch picture |
-| `fw_inventory:use` | Uses the item. A pouch opens. Anything else runs `RegisterUsable`. | `RegisterUsable`, or the pouch's `container` block |
+| `fw_inventory:open` | Requests the bag from the server. | Player presses `B` or types `/satchel` |
+| `fw_inventory:move` | Moves an item inside the bag. | Player drags it |
+| `fw_inventory:storageMove` | Moves an item inside one open pouch (first value is that pouch's id). | Player drags it |
+| `fw_inventory:transfer` | Moves an item between the bag and a pouch, or between two open pouches. | Player drags it across |
+| `fw_inventory:deposit` | Puts a whole pile into a (possibly closed) pouch. See `fw_inventory`'s event reference for the exact payload shape. | Player drags the pile onto the pouch icon |
+| `fw_inventory:use` | Uses the item, or opens a pouch. | `RegisterUsable`, or the pouch's `container` block |
 | `fw_inventory:discard` | Drops part or all of a stack. | `RemoveItem` |
-| `fw_inventory:split` | Cuts some off a pile onto an empty square of its own. | The player chooses Split in half, or Split amount |
-| `fw_inventory:sort` | Packs the bag. | The player chooses sort |
-| `fw_inventory:storageClose` | Closes one pouch when an id is sent, or every open pouch when it is not. The bag stays open. | `CloseStorage` |
+| `fw_inventory:split` | Cuts part of a pile onto an empty cell. | Player chooses Split in half / Split amount |
+| `fw_inventory:sort` | Packs the bag. | Player chooses Sort |
+| `fw_inventory:storageClose` | Closes one pouch (if an id is sent) or every open pouch. | `CloseStorage` |
 | `fw_weapons:equip` | Puts a bag item onto a weapon slot. | See [fw_weapons](/api/fw-weapons) |
-| `fw_weapons:unequip` | Puts a weapon slot back in the bag. | See [fw_weapons](/api/fw-weapons) |
+| `fw_weapons:unequip` | Returns a weapon slot's item to the bag. | See [fw_weapons](/api/fw-weapons) |
 | `fw_weapons:move` | Swaps two weapon slots. | See [fw_weapons](/api/fw-weapons) |
 
-A shop that hands the player a rope does this. It does not send `fw_inventory:move`, and it does not open the bag:
+See [fw_inventory](/api/fw-inventory)'s event reference for the full parameter list and payload
+shape of every `fw_inventory:*` event above — it's the canonical description; this table only maps
+each one to the screen behavior that triggers it.
 
 ```lua
+-- Handing the player a rope directly — no need to touch fw_inventory:move or open the bag.
 local ok, err = exports.fw_inventory:AddItem(source, 'rope', 1)
 if not ok then
     print(err)
     return
 end
 ```
-
-## Clothing while the bag is open
-
-The bag screen also shows a row of worn clothing (hat, coat, gloves, and so on) so the player can toggle a piece on or off without leaving the screen. It reads and changes that through [fw_clothing](/api/fw-clothing)'s own exports. There is nothing here for another script to call — if you need to read or change what a character is wearing, use fw_clothing directly.

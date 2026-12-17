@@ -1,24 +1,19 @@
 ---
-title: "API reference"
-description: "These pages are the actions your script can use. Each one says where it runs, what you give it, what you get back, and shows a short example."
+title: "Resources"
+description: "What each resource in the Project Territory framework does, how it's used, and the exports/events/config a script can use to build on it."
 ---
 
-These pages are the actions your script can use. Each one says where it runs, what you give it, what you get back, and shows a short example.
+Each page in this section covers one resource: what it does, how it's used (in-game or on the
+server), and the exports, events, and config a script can use to build on it. New to writing a
+script for this framework? Start with [Core concepts](/guides/concepts), then
+[Write a script](/guides/first-resource).
 
-How to install a resource stays in that resource's `README.md`. Do not open another resource's database tables yourself. Use the action on its page.
-
-Who this framework is for is on the [introduction](/introduction). The first script to copy is [Write a script](/guides/first-resource). What a player presses is the [player guide](/player).
-
-## Words used here
-
-- **Server** — a server script runs once, on the computer running the game. Players do not see this code.
-- **Client** — a client script runs on each player's machine. Some exports only work there.
-- **Export** — an action another script can use. It looks like `exports.fw_core:IsReady()`.
-- **source** — on the server, the client id of the player who triggered the event. It changes every time they join.
-- **nil** — the export did not find what you asked for.
-- **Event** — your script hears it only if it is already running. If your script starts later, you missed it.
+How to install a resource lives in that resource's own `README.md`. Don't read or write another
+resource's database tables directly — go through its exports, listed on its page.
 
 ## Start order
+
+`server.cfg` starts resources in this order:
 
 ```
 ensure oxmysql
@@ -44,42 +39,48 @@ ensure fw_guide
 ensure fw_hud
 ```
 
-The folder `resources/[framework]/` is only a category. The resource name is the directory name, such as `fw_core`.
+`resources/[framework]/` is a category folder only — it has no effect on load order. The resource
+name is always the directory one level down, e.g. `fw_core`. A resource's `dependencies` entry in
+`fxmanifest.lua` only blocks it from starting before its dependency does — it doesn't start that
+dependency for you. The `ensure` order above is what actually controls startup, and it has to stay
+correct when you add a resource.
 
-## What each resource is for
+## What each resource does
 
-| Resource | You use it to |
+| Resource | What it does |
 | --- | --- |
-| [vorp_lib](/api/vorp-lib) | Show the loading prompt, the revolver cylinder at the bottom right. Put a blip on the map, and a card on that blip. |
-| [fw_core](/api/fw-core) | Read the connected account, and check in that your script was written for the current set of calls. |
-| [fw_guard](/api/fw-guard) | Report a fact after your script commits a change, so the log has one place to read. |
-| [fw_menu](/api/fw-menu) | Open a menu on the player's screen. |
-| [fw_admin](/api/fw-admin) | Check that a player is an in-game admin, and open the admin menu. |
-| [fw_characters](/api/fw-characters) | Create, read, select, and save a character. |
-| [fw_loading](/api/fw-loading) | Cover the screen from connect until the character list, and again until the ped is dressed. |
-| [fw_creator](/api/fw-creator) | See how the character menu stores a body and hair. Other resources should call `fw_characters`. |
-| [fw_clothing](/api/fw-clothing) | Read or replace the clothes the character is wearing, and toggle a piece on their body. |
-| [fw_inventory](/api/fw-inventory) | Give items, open a chest or pouch, and define item types. |
-| [fw_money](/api/fw-money) | Read, give, and take the dollars a character is carrying. |
-| [fw_weapons](/api/fw-weapons) | Read the equipped guns and tools, or move one between the bag and a slot. |
-| [fw_satchel](/api/fw-satchel) | The bag screen. It has no calls of its own. |
-| [fw_reputation](/api/fw-reputation) | Raise or lower a character's reputation in a class, and read the standing word. |
-| [fw_stores](/api/fw-stores) | Open a store counter and settle a purchase into the bag. |
-| [fw_storage](/api/fw-storage) | Place a box in the world, and say who can open it. |
-| [fw_missions](/api/fw-missions) | Offer union work at a clerk, and pay the character who finishes it. |
-| [fw_group](/api/fw-group) | Keep one company per character, and count how many of them are online. |
-| [fw_trade](/api/fw-trade) | Trade with a nearby player, or give them one item. |
-| [fw_guide](/api/fw-guide) | Open the help screen. |
-| [fw_hud](/api/fw-hud) | Custom cores, metabolism, needs, food use effects, and vitals API. |
-| [Database](/api/database) | See which id to store on your own table. |
+| [vorp_lib](/api/vorp-lib) | Shared scripting library: loading prompt, blips, logging, entity/asset helpers used by every other resource. |
+| [fw_core](/api/fw-core) | Owns the player account, readiness, and the API-version check-in every other resource registers with. |
+| [fw_guard](/api/fw-guard) | Append-only audit log other resources report facts to. |
+| [fw_menu](/api/fw-menu) | Generic menu primitive used by `fw_admin`, `fw_group`, and others. |
+| [fw_admin](/api/fw-admin) | In-game admin permission checks and the admin screen. |
+| [fw_characters](/api/fw-characters) | Owns character records — create, read, select, and save a character. |
+| [fw_loading](/api/fw-loading) | Covers the screen from connect through spawn and character setup. |
+| [fw_creator](/api/fw-creator) | Character creation UI, wrapping the third-party "Murphy" creator/barber. |
+| [fw_clothing](/api/fw-clothing) | Clothing storage and the in-game clothing menu, wrapping "Murphy" clothing. |
+| [fw_inventory](/api/fw-inventory) | Item definitions and the satchel grid; chests, pouches, and parcels. |
+| [fw_money](/api/fw-money) | The dollars a character is carrying — read, give, and take. |
+| [fw_weapons](/api/fw-weapons) | The equipped weapon kit — guns, tools, and ammunition. |
+| [fw_satchel](/api/fw-satchel) | The bag screen UI. No exports of its own; reads `fw_inventory`. |
+| [fw_reputation](/api/fw-reputation) | Per-character reputation score and standing, by class. |
+| [fw_stores](/api/fw-stores) | The store counter — buying and selling into the bag. |
+| [fw_storage](/api/fw-storage) | World storage boxes and who can open them. |
+| [fw_missions](/api/fw-missions) | Union work offered at a store clerk's Work tab. |
+| [fw_group](/api/fw-group) | One player-led company per character. |
+| [fw_trade](/api/fw-trade) | Player-to-player item trade. |
+| [fw_guide](/api/fw-guide) | The in-game `/guide` help screen. |
+| [fw_hud](/api/fw-hud) | Cores (health/stamina/etc.), metabolism, and needs HUD. |
+| [database](/api/database) | Every table this framework uses, and which ID to store on your own. |
 
-`fw_core` creates the account when a player connects. A player is turned away until [fw_guard](/api/fw-guard) answers that it is ready. `fw_loading` covers the screen until the character list is ready, and again while that character's clothes and weapons settle. `fw_characters` creates the character when something calls `CreateCharacter`. The character menu does that for players. `fw_clothing` saves worn clothes on that character. `fw_inventory` saves the satchel. `fw_money` saves the dollars that character is carrying. `fw_weapons` saves the equipped kit. `fw_satchel` is the screen. `fw_reputation` keeps a score per class for that character. `fw_stores` is the store counter. `fw_storage` is a box in the world. The piles stay in `fw_inventory`. `fw_missions` is the work on that counter's Work tab. `fw_group` is the company that higher-tier work can require. `fw_trade` is two players trading what is in those satchels. `fw_guide` is the help screen. `fw_hud` is the custom health and stamina cores.
+`fw_core` creates the account on connect; a join is refused until [fw_guard](/api/fw-guard) also
+reports ready. `fw_loading` covers the screen until the character list is ready, and again while
+that character's clothes and weapons are being applied. `fw_characters` creates the character
+record; `fw_clothing`, `fw_inventory`, `fw_money`, and `fw_weapons` each persist one slice of that
+character's state (clothes, satchel, cash, kit). There's no bank or job system yet — cash is
+[fw_money](/api/fw-money) only.
 
-Cash is [fw_money](/api/fw-money). A bank and jobs are not here yet. Store `fw_characters.id` for something that belongs to one character, and `fw_players.id` for something that belongs to the account.
-
-What you get back is a snapshot. Changing it does not save. Use the call that writes that field.
-
-The check-in, and the ready loop, are in [Write a script](/guides/first-resource).
+Store `fw_characters.id` for anything that belongs to one character, and `fw_players.id` (the
+account) for anything that belongs to the person across all their characters.
 
 ## A good start looks like this
 
@@ -92,4 +93,5 @@ The check-in, and the ready loop, are in [Write a script](/guides/first-resource
 [fw_inventory] ready. 5 items.
 ```
 
-In the server console, `fw_health` and `fw_characters` print status. A player who types them gets nothing.
+In the server console, typing `fw_health` prints `fw_core`'s readiness, connected accounts, and
+which resources have checked in — a player typing it in chat gets nothing.

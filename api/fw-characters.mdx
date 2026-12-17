@@ -1,43 +1,97 @@
 ---
 title: "fw_characters"
-description: "Runs on the server. This is how you create a character, read one, and save where they are standing or a saved document on them. Do not write the..."
+description: "Owns character records — creation, selection, appearance/clothing/barber documents, and position/health persistence."
 ---
 
-Runs on the server. This is how you create a character, read one, and save where they are standing or a saved document on them. Do not write the `fw_characters` table yourself.
+## Overview
 
-This does not open the character menu, and it does not move the player. The character menu does those things, then uses the calls on this page. Your script should use these calls too.
+`fw_characters` owns the character record: identity fields (name, gender, birth date,
+description), the three appearance documents (body, clothing, hair/barber), and live state
+(position, health, cores, hunger/thirst/stress). It's the only resource that writes the
+`fw_characters` table — every other resource reads or writes character data exclusively through
+its exports.
 
-Ask `IsReady` first. If it says no, every other call on this page comes back empty, and the reason is `fw_characters is not ready`. `nil` on this page means there is no value.
+`fw_characters` depends on `fw_core` for accounts and the readiness/check-in pattern. Almost
+everything else in the framework depends on `fw_characters` in turn: `fw_creator` (character
+creation UI), `fw_clothing` (clothing menu), `fw_inventory` and everything built on it (satchel,
+storage, weapons, trade, HUD), and `fw_group` (companies) all read or write character state through
+this resource's exports rather than touching the table directly.
 
-A call that takes a character id checks that this player owns that character. A missing character and someone else's character both come back as `character not found`.
+`fw_characters` doesn't open the character-selection menu or move the player itself — that's
+`fw_creator` and the client-side character list, which call into these exports.
 
-What you get back is a snapshot. Changing it does not save. Use `UpdateCharacter`, `SetAppearance`, `SetClothing`, `SetBarber`, or `SaveState`.
+## Usage
 
-## Exports
+### Switching and leaving
 
-### IsReady
+Two player commands go through `fw_characters`:
 
-Runs on the server. Yes after startup has finished.
+- **`/relog`** returns to the character list without disconnecting. Position, health, and cores
+  are saved first. It's refused — with a warning in the console and no effect on the player — if
+  they're dead, hogtied, cuffed, mid-trade, or switched characters too recently
+  (`relogCooldownMs`). The command name itself is configurable (`relogCommand` in
+  `server/config.lua`, default `relog`).
+- **`/logout`** saves the same state and returns the player to the RedM main menu, dropping their
+  connection on the next tick. It's refused for the same reasons as `/relog`. Someone already on
+  the character list with no character selected is dropped immediately, with no save needed.
+  Quitting from the F8 console instead of using `/logout` skips the save entirely. The command
+  name is configurable (`leaveCommand` in `server/config.lua`, default `logout`).
+
+Both commands save silently and require the player to be in a state where leaving the character is
+safe — see the `fw_characters:relog` and `fw_characters:leave` events under
+[Events](#events) below for the exact refusal conditions and event wiring.
+
+### Building on fw_characters
+
+A typical flow for another resource: wait for `fw_core` and `fw_characters` to be ready, then call
+`GetActiveCharacter(source)` to get the character currently being played, and use its `id` as the
+foreign key on your own table (see [database](/api/database#a-table-of-your-own)). Don't cache a
+character snapshot across ticks — call `GetActiveCharacter` or `GetCharacter` again when you need
+current data, since every export returns a point-in-time copy (see
+[Core concepts](/guides/concepts)).
+
+Appearance and clothing aren't typically written directly: `fw_creator` owns the shape of the
+`appearance`/`barber` documents and calls `SetAppearance`/`SetBarber` on the player's behalf, and
+worn clothing should go through [fw_clothing](/api/fw-clothing), which calls `SetClothing` for you.
+Call those three setters directly only if you're building equivalent tooling.
+
+Position should be saved via `SaveState`, not written directly — `fw_characters`' own client
+script already reports position on a timer and on disconnect, so most resources never need to call
+`SaveState` for position at all. A resource that moves a player somewhere and wants to remember
+where they were before the move (a jail script, for example) is a good example of when to call it
+directly.
+
+## Developer Guide
+
+See [Core concepts](/guides/concepts) for `source` semantics, `nil` returns, snapshot semantics,
+and the check-in pattern. Every export below is server-only. `IsReady()` must return `true` before
+any other export is used — calls made first fail with `fw_characters is not ready`. A call that
+takes a `characterId` always verifies the calling player owns that character; a missing character
+and someone else's character both fail with `character not found`.
+
+### Exports
+
+#### IsReady
 
 ```lua
---- True when character calls can be used.
+--- True once character-related calls are usable.
 ---@return boolean ready
 exports.fw_characters:IsReady()
 ```
 
-### GetCharacters
-
-Runs on the server. Every character on this player's account, lowest slot first. The body, clothes, and hair are left out. `hasAppearance`, `hasClothing`, and `hasBarber` say whether each one was saved.
+#### GetCharacters
 
 ```lua
---- The character list for this player, or nil when the player is not in the server.
+--- This player's characters, lowest slot first, or nil if the player isn't loaded.
 ---@param source integer
 ---@return table[]|nil characters
 ---@return string|nil err
 exports.fw_characters:GetCharacters(source)
 ```
 
-`source` is the client id of the player who triggered the event. It changes every time they join. `player is not loaded` means that player has not finished joining.
+Returns the character list without the body/clothing/hair documents. Each entry includes
+`hasAppearance`, `hasClothing`, and `hasBarber` flags indicating whether that document has been
+saved. `err` is `player is not loaded` if that player hasn't finished connecting.
 
 ```lua
 local list, err = exports.fw_characters:GetCharacters(source)
@@ -52,12 +106,10 @@ for index = 1, #list do
 end
 ```
 
-### GetCharacter
-
-Runs on the server. One full character, including body, clothes, and hair, when this player owns it.
+#### GetCharacter
 
 ```lua
---- One character owned by this player, or nil and a reason.
+--- One character owned by this player, including its documents.
 ---@param source integer
 ---@param characterId integer
 ---@return table|nil character
@@ -67,8 +119,8 @@ exports.fw_characters:GetCharacter(source, characterId)
 
 | `err` | When |
 | --- | --- |
-| `player is not loaded` | That player has not finished joining. |
-| `character id must be a positive integer` | The id is missing or below 1. |
+| `player is not loaded` | That player hasn't finished connecting. |
+| `character id must be a positive integer` | `characterId` is missing or below 1. |
 | `character not found` | No character with that id on this account. |
 
 ```lua
@@ -79,18 +131,18 @@ if character == nil then
 end
 ```
 
-### GetActiveCharacter
-
-Runs on the server. The character this player is playing right now. You get nil, and no reason, when nobody is selected. You get nil and a reason when this resource is not ready yet.
+#### GetActiveCharacter
 
 ```lua
---- The character selected for this player.
---- Nil when no character is selected.
+--- The character this player is currently playing.
+--- nil with no reason if nobody is selected; nil with a reason if fw_characters isn't ready.
 ---@param source integer
 ---@return table|nil character
 ---@return string|nil err
 exports.fw_characters:GetActiveCharacter(source)
 ```
+
+Call this again whenever you need current data — don't hold onto a copy and treat it as live.
 
 ```lua
 local character, err = exports.fw_characters:GetActiveCharacter(source)
@@ -100,17 +152,10 @@ if character == nil then
 end
 ```
 
-Ask this again when you need a fresh copy. Do not keep the old one and treat it as live.
-
-### CreateCharacter
-
-Runs on the server. Creates a character and gives you the new id. It does not make that character the one they are playing. Use `SelectCharacter` for that.
-
-Position and health on the new row come from the character config, not from `data`. The menu saves the spawn the player picked with `SaveState` right after.
+#### CreateCharacter
 
 ```lua
---- Creates a character and returns the new id.
---- Nil and a reason when the name, gender, slot, or document is rejected.
+--- Creates a character and returns its new id. Does not select it — call SelectCharacter.
 ---@param source integer
 ---@param data table
 ---@return integer|nil characterId
@@ -118,33 +163,38 @@ Position and health on the new row come from the character config, not from `dat
 exports.fw_characters:CreateCharacter(source, data)
 ```
 
+Position and health on the new row come from the character config, not from `data`; the character
+creator saves the player's chosen spawn with `SaveState` immediately afterward.
+
+`data` fields:
+
 | Field | Required | Rule |
 | --- | --- | --- |
 | `firstName` | yes | 1–50 characters. |
-| `lastName` | yes | Same as the first name. |
-| `gender` | yes | `male` or `female`. `Male` is accepted and stored in lowercase. |
-| `birthDate` | no | `YYYY-MM-DD` between the configured years, or leave it out. `''` stores nothing. The character menu does not ask for this. It asks for an age, from 18 to 80, and stores January 1 of 1899 minus that age. |
+| `lastName` | yes | Same rule as `firstName`. |
+| `gender` | yes | `male` or `female`. `Male` is accepted and normalized to lowercase. |
+| `birthDate` | no | `YYYY-MM-DD`, within the configured year range, or omit entirely. `''` stores nothing. The in-game creator asks for an age (18–80) instead and converts it to a date. |
 | `nickname` | no | 1–50 characters, or `''` to store nothing. |
-| `description` | no | Up to 2000 characters. Leave it out and it is stored as empty. |
-| `slot` | no | A free slot from 1 through this account's character limit. Leave it out and the lowest free slot is used. |
-| `appearance`, `clothing`, `barber` | no | A table, or leave it out. The saved text cannot be larger than 262144 bytes. |
+| `description` | no | Up to 2000 characters. Omit for an empty description. |
+| `slot` | no | A free slot from 1 through the account's character limit. Omit to use the lowest free slot. |
+| `appearance`, `clothing`, `barber` | no | A table, or omit. Each document is capped at 262144 bytes once encoded. |
 
 | `err` | When |
 | --- | --- |
-| `player is not loaded` | That player has not finished joining. |
-| `character data must be a table` | `data` is not a table. |
-| `first name must be text` | The name is not text. The same shape is used for the last name, nickname, and description. |
-| `first name contains unsupported characters` | The name has a control character. |
-| `first name must be 1 to 50 characters` | Empty or too long. Description uses 2000. |
+| `player is not loaded` | That player hasn't finished connecting. |
+| `character data must be a table` | `data` isn't a table. |
+| `first name must be text` | Also applies (with the matching field name) to last name, nickname, and description. |
+| `first name contains unsupported characters` | Contains a control character. |
+| `first name must be 1 to 50 characters` | Empty or too long (description allows up to 2000). |
 | `gender must be male or female` | Missing or any other value. |
-| `birth date must be YYYY-MM-DD` | Present and not that shape. |
-| `birth date must be a real date from 1800 to 1899` | Outside the configured years, or not a real day. |
-| `appearance must be a table` | Present and not a table. The same words are used for clothing and barber. |
-| `could not encode appearance` | The table could not be saved as text. |
-| `appearance is too large` | Over 262144 bytes. |
-| `character slot limit reached` | This account already has as many characters as it is allowed. |
-| `character slot is not available` | That slot is taken or out of range. |
-| `could not create the character` | The insert failed. |
+| `birth date must be YYYY-MM-DD` | Present but the wrong shape. |
+| `birth date must be a real date from 1800 to 1899` | Outside the configured range, or not a real calendar date. |
+| `appearance must be a table` | Present but not a table — same message pattern for clothing and barber. |
+| `could not encode appearance` | The table couldn't be serialized. |
+| `appearance is too large` | Exceeds 262144 bytes once encoded. |
+| `character slot limit reached` | The account already has as many characters as its limit allows. |
+| `character slot is not available` | The requested slot is taken or out of range. |
+| `could not create the character` | The database insert failed. |
 
 ```lua
 local characterId, err = exports.fw_characters:CreateCharacter(source, {
@@ -164,15 +214,13 @@ if not selected then
 end
 ```
 
-After a successful insert, the local event `fw_characters:created` fires with the new character. It is not selected yet. Creating a character and selecting one are each one fact on [fw_guard](/api/fw-guard).
+A successful insert fires the local event `fw_characters:created` with the new character (not yet
+selected). Creation and selection are each logged as a separate [fw_guard](/api/fw-guard) fact.
 
-### UpdateCharacter
-
-Runs on the server. Changes name, gender, nickname, birth date, or description. Fields you leave out stay as they are. This does not change body, clothes, hair, position, or health.
+#### UpdateCharacter
 
 ```lua
---- Updates identity fields that are present in data.
---- Nil and a reason when there is nothing to update or the character is not owned.
+--- Updates identity fields present in data; omitted fields are left unchanged.
 ---@param source integer
 ---@param characterId integer
 ---@param data table
@@ -181,18 +229,18 @@ Runs on the server. Changes name, gender, nickname, birth date, or description. 
 exports.fw_characters:UpdateCharacter(source, characterId, data)
 ```
 
-`''` for nickname or birth date clears that field. `''` for description stores an empty description.
+Covers name, gender, nickname, birth date, and description only — it never touches body,
+clothing, hair, position, or health. `''` clears `nickname` or `birthDate`; `''` for `description`
+stores an empty string rather than clearing it. `err` is `nothing to update` if `data` had none of
+the recognized fields, or `character not found` if the player doesn't own that id.
 
-`nothing to update` means `data` had none of those fields. `character not found` means this player does not own that id.
+The local event `fw_characters:updated` fires with just the source and character id — call
+`GetCharacter` for the new values.
 
-The local event `fw_characters:updated` fires with the source and the character id. It does not include the new values. Call `GetCharacter`.
-
-### SelectCharacter
-
-Runs on the server. Makes this character the one the player is playing. It does not move them. Your script does that, using `x`, `y`, `z`, and `heading` from the character you get back.
+#### SelectCharacter
 
 ```lua
---- Selects an owned character for this player.
+--- Makes this character the one the player is playing. Does not move the player.
 ---@param source integer
 ---@param characterId integer
 ---@return boolean|nil ok
@@ -200,30 +248,37 @@ Runs on the server. Makes this character the one the player is playing. It does 
 exports.fw_characters:SelectCharacter(source, characterId)
 ```
 
-`character not found` means this player does not own that id. Selecting the character they are already playing returns true and fires nothing. Selecting a different one while none is selected fires `fw_characters:selected` with a copy of the new character.
+The caller is responsible for moving the player, using `x`, `y`, `z`, and `heading` from the
+returned character. `character not found` means the player doesn't own that id. Re-selecting the
+already-active character returns `true` and fires nothing.
 
-Selecting a different one while they are already playing a character uses the same refusals as `/relog`, except they do not have to leave the character list first. A trade, a recent switch (`relogCooldownMs`), a missing ped, death, or being hogtied or cuffed returns that reason and leaves the current character in place. When the scene allows it, the current character is saved and cleared, `fw_characters:cleared` fires for the old id, and then `fw_characters:selected` fires for the new one. The cooldown starts on that switch.
+Selecting while no character is currently active fires `fw_characters:selected` with the new
+character. Switching away from an already-active character uses the same safety checks as
+`/relog` (trade, recent switch cooldown, missing/dead ped, hogtied/cuffed) — except the caller
+doesn't need to be on the character list first. If a check fails, the active character is left in
+place and the same reason is returned. On success, the current character is saved and cleared
+(`fw_characters:cleared` fires for the old id), then `fw_characters:selected` fires for the new
+one; the relog cooldown timer starts at that point.
 
-### ClearCharacter
-
-Runs on the server. The player is no longer playing a character. True when it cleared one, and true when none was selected. `player is not loaded` when `source` is not a player id.
+#### ClearCharacter
 
 ```lua
---- Clears the character selected for this player.
+--- Clears whichever character this player has selected, if any.
 ---@param source integer
 ---@return boolean|nil ok
 ---@return string|nil err
 exports.fw_characters:ClearCharacter(source)
 ```
 
-`fw_characters:cleared` fires only when a character was actually selected. The client also receives `fw_characters:released` for that same character.
+Returns `true` whether it actually cleared a character or none was selected to begin with.
+`player is not loaded` if `source` isn't a connected player. `fw_characters:cleared` only fires
+when a character was actually selected; the client also receives `fw_characters:released` for
+that character.
 
-### SetAppearance, SetClothing, SetBarber
-
-Runs on the server. Replaces one saved block on a character this player owns. Pass nil to clear it. The same rules apply to all three calls.
+#### SetAppearance, SetClothing, SetBarber
 
 ```lua
---- Replaces the body document. Nil clears it.
+--- Replaces the body document. Pass nil to clear it.
 ---@param source integer
 ---@param characterId integer
 ---@param value table|nil
@@ -233,7 +288,7 @@ exports.fw_characters:SetAppearance(source, characterId, value)
 ```
 
 ```lua
---- Replaces the clothing document. Nil clears it.
+--- Replaces the clothing document. Pass nil to clear it.
 ---@param source integer
 ---@param characterId integer
 ---@param value table|nil
@@ -243,7 +298,7 @@ exports.fw_characters:SetClothing(source, characterId, value)
 ```
 
 ```lua
---- Replaces the hair and makeup document. Nil clears it.
+--- Replaces the hair/makeup document. Pass nil to clear it.
 ---@param source integer
 ---@param characterId integer
 ---@param value table|nil
@@ -252,11 +307,14 @@ exports.fw_characters:SetClothing(source, characterId, value)
 exports.fw_characters:SetBarber(source, characterId, value)
 ```
 
-The table is saved as text and cannot be larger than 262144 bytes. `appearance must be a table`, `could not encode appearance`, and `appearance is too large` use the document name. `character not found` means this player does not own that id.
+All three follow the same rules: the table is stored as encoded text, capped at 262144 bytes.
+Errors (`<document> must be a table`, `could not encode <document>`, `<document> is too large`)
+name the specific document. `character not found` means the player doesn't own that id.
 
-`fw_characters:updated` fires. It does not include the document. Call `GetCharacter`.
-
-The character menu decides the keys inside `appearance` and `barber`. See [fw_creator](/api/fw-creator). Worn clothes should go through [fw_clothing](/api/fw-clothing), which calls `SetClothing` for you.
+`fw_characters:updated` fires on success, without the document itself — call `GetCharacter` for
+the new value. The shape of the `appearance`/`barber` tables is defined by
+[fw_creator](/api/fw-creator); worn clothing should go through [fw_clothing](/api/fw-clothing)
+rather than calling `SetClothing` directly.
 
 ```lua
 local ok, err = exports.fw_characters:SetAppearance(source, characterId, {
@@ -269,12 +327,10 @@ if not ok then
 end
 ```
 
-### SaveState
-
-Runs on the server. Saves where they are standing, their health and cores, and hunger / thirst / stress, for the character this player is playing. It does not change the name or the saved body, clothes, or hair. It does not send the `fw_characters:updated` event.
+#### SaveState
 
 ```lua
---- Saves position, health, cores, and needs for the active character.
+--- Saves position, health, cores, and needs for the player's active character.
 ---@param source integer
 ---@param state table
 ---@return boolean|nil ok
@@ -282,31 +338,32 @@ Runs on the server. Saves where they are standing, their health and cores, and h
 exports.fw_characters:SaveState(source, state)
 ```
 
-Every field is optional, but position is all or nothing. If you send any of `x`, `y`, `z`, or `heading`, send all four.
+Doesn't touch name or the appearance/clothing/barber documents, and doesn't fire
+`fw_characters:updated`. Every field is optional individually, but position is all-or-nothing — if
+you send any of `x`/`y`/`z`/`heading`, send all four.
 
 | Field | Rule |
 | --- | --- |
-| `x`, `y`, `z`, `heading` | Numbers. Heading is degrees. |
-| `health` | Whole number from 0 to 65535. |
-| `healthCore` | Whole number from 0 to 100. |
-| `staminaCore` | Whole number from 0 to 100. |
-| `hunger`, `thirst`, `stress` | Numbers from 0 to 100. [fw_hud](/api/fw-hud) writes these. |
-| `isDead` | True or false. |
+| `x`, `y`, `z`, `heading` | Numbers; `heading` is degrees. |
+| `health` | Integer 0–65535. |
+| `healthCore`, `staminaCore` | Integer 0–100. |
+| `hunger`, `thirst`, `stress` | Number 0–100. Written by [fw_hud](/api/fw-hud). |
+| `isDead` | Boolean. |
 
 | `err` | When |
 | --- | --- |
-| `state must be a table` | `state` is not a table. |
-| `player is not loaded` | That number is not a player in the game. |
-| `no active character` | No character is selected. |
+| `state must be a table` | `state` isn't a table. |
+| `player is not loaded` | `source` isn't a connected player. |
+| `no active character` | No character is currently selected. |
 | `position requires x, y, z, and heading` | Only part of the position was sent. |
-| `health must be an integer from 0 to 65535` | Health is out of range. |
-| `healthCore must be an integer from 0 to 100` | Health core is out of range. |
-| `staminaCore must be an integer from 0 to 100` | Stamina core is out of range. |
-| `hunger must be a number from 0 to 100` | Hunger is not a number. |
-| `thirst must be a number from 0 to 100` | Thirst is not a number. |
-| `stress must be a number from 0 to 100` | Stress is not a number. |
-| `isDead must be true or false` | `isDead` is not a boolean. |
-| `nothing to save` | None of these fields were sent. |
+| `health must be an integer from 0 to 65535` | Out of range. |
+| `healthCore must be an integer from 0 to 100` | Out of range. |
+| `staminaCore must be an integer from 0 to 100` | Out of range. |
+| `hunger must be a number from 0 to 100` | Not a number, or out of range. |
+| `thirst must be a number from 0 to 100` | Not a number, or out of range. |
+| `stress must be a number from 0 to 100` | Not a number, or out of range. |
+| `isDead must be true or false` | Not a boolean. |
+| `nothing to save` | None of the recognized fields were sent. |
 | `character not found` | The selected character no longer exists. |
 
 ```lua
@@ -323,14 +380,18 @@ if not ok then
 end
 ```
 
-The game also reports where the ped is standing. Those reports update the coordinates `GetCharacter` returns, and they are written to the database on a timer, on disconnect, and when the character is cleared. On a disconnect the server also writes health, the two cores, hunger, thirst, stress, and whether they are dead. Health and the cores are read from the ped when the ped is still there. Needs use the last values `SaveState` already put on the character. A client event cannot set them on the way out. `SaveState` writes immediately.
+In practice, most position saves happen automatically: `fw_characters`' own client script reports
+the ped's position continuously, which updates what `GetCharacter` returns, and that gets flushed
+to the database on a timer, on disconnect, and when the character is cleared. On disconnect, the
+server also writes current health, both cores, and hunger/thirst/stress/`isDead` — health and
+cores are read from the ped if it's still present; needs use whatever `SaveState` last recorded,
+since there's no way to read a live value from a client that's already disconnecting. Call
+`SaveState` yourself when you need an immediate, synchronous write (see the jail example below).
 
-### DeleteCharacter
-
-Runs on the server. Deletes a character this player owns. Body, clothes, and hair go with it. If it was selected, it is cleared first.
+#### DeleteCharacter
 
 ```lua
---- Deletes an owned character.
+--- Deletes a character owned by this player, including its documents.
 ---@param source integer
 ---@param characterId integer
 ---@return boolean|nil ok
@@ -338,135 +399,138 @@ Runs on the server. Deletes a character this player owns. Body, clothes, and hai
 exports.fw_characters:DeleteCharacter(source, characterId)
 ```
 
-`character not found` means this player does not own that id. `fw_characters:cleared` fires when it was selected. `fw_characters:deleted` fires after the row is gone.
+`character not found` means the player doesn't own that id. If the character was selected,
+`fw_characters:cleared` fires first; `fw_characters:deleted` fires once the row is gone.
 
-## Character record
+### Character record
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Character id. Store this when a row belongs to one character. |
+| `id` | Character id — store this for anything that belongs to one character. |
 | `source` | Server id the row was loaded for. |
-| `playerId` | Account id of the owner. |
+| `playerId` | Owning account id. |
 | `slot` | Slot on that account, starting at 1. |
 | `firstName`, `lastName` | 1–50 characters. |
-| `nickname` | Optional. Nil when empty. |
+| `nickname` | `nil` when unset. |
 | `gender` | `male` or `female`. |
-| `birthDate` | `YYYY-MM-DD`, or nil. |
-| `description` | Lore. Empty string when blank. |
-| `x`, `y`, `z`, `heading` | Last known position. A recent sample can be newer than the last database write. |
-| `health` | 0–65535. A new character starts at 600. |
-| `healthCore`, `staminaCore` | 0–100. A new character starts at 100. |
-| `hunger`, `thirst` | 0–100. A new character starts at 100. |
-| `stress` | 0–100. A new character starts at 0. |
-| `isDead` | True or false. |
-| `createdAt` | When the row was created. |
-| `lastPlayed` | When they last played it. Nil until the first selection. |
-| `hasAppearance`, `hasClothing`, `hasBarber` | True when that document exists. |
-| `appearance`, `clothing`, `barber` | The documents. Only on `GetCharacter` and `GetActiveCharacter`. |
+| `birthDate` | `YYYY-MM-DD`, or `nil`. |
+| `description` | Empty string when blank. |
+| `x`, `y`, `z`, `heading` | Last known position. A recent client sample can be newer than the last database write. |
+| `health` | 0–65535. New characters start at 600. |
+| `healthCore`, `staminaCore` | 0–100. New characters start at 100. |
+| `hunger`, `thirst` | 0–100. New characters start at 100. |
+| `stress` | 0–100. New characters start at 0. |
+| `isDead` | Boolean. |
+| `createdAt` | Row creation time. |
+| `lastPlayed` | `nil` until first selection. |
+| `hasAppearance`, `hasClothing`, `hasBarber` | `true` when that document exists. |
+| `appearance`, `clothing`, `barber` | The documents themselves — only present on `GetCharacter`/`GetActiveCharacter`, not `GetCharacters`. |
 
-`GetCharacters` leaves the three documents out.
+A new character spawns at the default spawn point in `server/config.lua` until something calls
+`SaveState`. Birth years must fall within `minBirthYear`–`maxBirthYear` in that same file
+(currently 1800–1899).
 
-A new character is placed at the default spawn in `server/config.lua` until something calls `SaveState`. Birth years must fall between `minBirthYear` and `maxBirthYear` in that file. Today that is 1800 through 1899.
+### Events
 
-## Events
+Server-only unless noted. A resource only receives these if it was already running when they
+fired — a resource that starts after `fw_characters:ready` should poll `IsReady()` instead. For
+`created`/`selected`/`cleared`/`updated`/`deleted`, the listener runs before the triggering call
+has fully returned, so the snapshot passed in the event can already be stale a moment later — call
+`GetCharacter` for anything you need to act on.
 
-These stay on the server. They are not sent to the client. Your script hears one only if it is already running. Put the listener at the top of your script. If your script starts after `fw_characters:ready` was sent, you missed it. Ask `IsReady` instead.
-
-The listeners for created, selected, cleared, updated, and deleted run before the call that caused them finishes. The snapshot in the event can be old a moment later. Ask `GetCharacter` when you need a fresh one.
-
-### fw_characters:ready
-
-Fires once, when the resource is ready. `version` is a string such as `1.0.0`.
+#### fw_characters:ready
 
 ```lua
----@param version string
+---@param version string e.g. '1.0.0'
 AddEventHandler('fw_characters:ready', function(version)
 end)
 ```
 
-### fw_characters:created
-
-The new character is a copy and is not selected yet.
+#### fw_characters:created
 
 ```lua
+--- character is a copy; it has not been selected yet.
 ---@param source integer
 ---@param character table
 AddEventHandler('fw_characters:created', function(source, character)
 end)
 ```
 
-### fw_characters:selected
-
-A snapshot of the character that just became the one they are playing. Ask `GetCharacter` when you need a fresh one.
+#### fw_characters:selected
 
 ```lua
+--- Snapshot of the character that just became active. Call GetCharacter for a fresh copy.
 ---@param source integer
 ---@param character table
 AddEventHandler('fw_characters:selected', function(source, character)
 end)
 ```
 
-### fw_characters:cleared
-
-The player is no longer on that character. It is also sent when they leave, if one was selected. It is not sent when this resource stops.
+#### fw_characters:cleared
 
 ```lua
+--- Fired whenever the active character is cleared, including on disconnect. Not fired on resource stop.
 ---@param source integer
 ---@param characterId integer
 AddEventHandler('fw_characters:cleared', function(source, characterId)
 end)
 ```
 
-### fw_characters:released
+#### fw_characters:released
 
-Sent to that client when the character is cleared, including a switch and a delete. It is not sent when they drop, and `/logout` does not send it, because their game is closing. Listen on the client. `characterId` is the character that just ended. Clear anything you were keeping for that character.
+Client-side. Fired to that specific client when their character ends — including a switch or a
+delete, but not a disconnect, and not `/logout` (since the client is already closing). Use it to
+tear down anything you were tracking for that character.
 
 ```lua
---- The character on this client just ended.
 ---@param characterId integer
----@return nil
 RegisterNetEvent('fw_characters:released', function(characterId)
 end)
 ```
 
-### fw_characters:relog
+#### fw_characters:relog
 
-Networked. The client sends it. `/relog` does that. The command name is `relogCommand` in `server/config.lua`.
-
-The server refuses, and writes a warning, when no character is selected, they are already on the character list, the last switch was too recent (`relogCooldownMs`), they are in a trade, their ped is dead, or they are hogtied or cuffed. A success saves place, health, and cores, clears the character, writes an info line, and tells that client to open the character list.
+Networked — sent client → server; `/relog` triggers it (command name configurable via
+`relogCommand`).
 
 ```lua
---- Asks to return to the character list.
----@return nil
+--- Requests a return to the character list.
 TriggerServerEvent('fw_characters:relog')
 ```
 
-### fw_characters:leave
+Refused (with a server-side warning and no effect) when no character is selected, the player is
+already on the character list, the last switch was too recent (`relogCooldownMs`), they're in a
+trade, their ped is dead, or they're hogtied/cuffed. On success: position, health, and cores are
+saved, the character is cleared, an info line is logged, and the client is told to open the
+character list.
 
-Networked. The client sends it. `/logout` does that. The command name is `leaveCommand` in `server/config.lua`, and it starts as `logout`.
+#### fw_characters:leave
 
-The server refuses, and writes a warning, for the same reasons as `/relog` when a character is selected. A success saves place, health, and cores, clears the character, and writes an info line. Their game is not told to wipe, because the connection is about to close. The server puts them in the main session, then drops them on the next tick with `leaveReason`, which starts as `Left the server.` Someone on the character list, with no character selected, is dropped without a save.
+Networked — sent client → server; `/logout` triggers it (command name configurable via
+`leaveCommand`, default `logout`).
 
 ```lua
---- Asks to save and return to the RedM menu.
----@return nil
+--- Requests a save and return to the RedM main menu.
 TriggerServerEvent('fw_characters:leave')
 ```
 
-### fw_characters:updated
+Refused for the same reasons as `/relog`. On success: position, health, and cores are saved, the
+character is cleared, an info line is logged, and the player is moved to the main session before
+being dropped on the next tick with `leaveReason` (default `Left the server.`). The client isn't
+told to wipe UI state first, since the connection is closing anyway. A player already on the
+character list with nothing selected is dropped immediately with no save.
 
-Name or a document was saved. Not fired by `SaveState`. The new values are not in the event. Call `GetCharacter`.
+#### fw_characters:updated
 
 ```lua
+--- Name or a document was saved (not fired by SaveState). Call GetCharacter for the new values.
 ---@param source integer
 ---@param characterId integer
 AddEventHandler('fw_characters:updated', function(source, characterId)
 end)
 ```
 
-### fw_characters:deleted
-
-The character id that was deleted.
+#### fw_characters:deleted
 
 ```lua
 ---@param source integer
@@ -475,37 +539,40 @@ AddEventHandler('fw_characters:deleted', function(source, characterId)
 end)
 ```
 
-## A value the client can read
+### State bags
 
-`Player(source).state.fwCharacterId` is the selected character id, or nil when none is selected. The client can read it. The account id is still `fwPlayerId` from [fw_core](/api/fw-core).
-
-On the server:
+`Player(source).state.fwCharacterId` is the active character id, or `nil`. Readable from both
+sides:
 
 ```lua
+-- server
 local characterId = Player(source).state.fwCharacterId
 if characterId == nil then
     return
 end
 ```
 
-On the client:
-
 ```lua
+-- client
 local characterId = LocalPlayer.state.fwCharacterId
 ```
 
-`fwHogtied` and `fwCuffed` are true while that ped is hogtied or cuffed. The client publishes them about once a second. A switch reads them. They go back to false when the character ends.
+The account id is still `fwPlayerId`, from [fw_core](/api/fw-core). `fwHogtied` and `fwCuffed` are
+booleans published by the client about once a second, read by the switch-safety checks above; both
+reset to `false` once the character ends.
 
-## Where the character is standing
+### Position reporting (internal)
 
-These are networked events: `RegisterNetEvent` on the server, sent from the client with `TriggerServerEvent`. `fw_characters`'s own client script sends them while the player plays. Another script should save a position with `SaveState` instead. Do not send these yourself, and do not listen for them. A bad position is ignored.
+Networked events used internally by `fw_characters`' own client script — don't send or listen for
+these from another resource; call `SaveState` instead.
 
-| Event | What it does |
+| Event | Purpose |
 | --- | --- |
-| `fw_characters:reportPosition` | The client tells the server `x`, `y`, `z`, and `heading` on a timer. |
-| `fw_characters:commitPosition` | The client tells the server to store that position now, including when they are leaving. |
+| `fw_characters:reportPosition` | Client reports `x`, `y`, `z`, `heading` on a timer. |
+| `fw_characters:commitPosition` | Client tells the server to persist the current position immediately (including on disconnect). |
 
-A jail script can store where they were standing before it moves them:
+A resource that needs to remember a player's position before moving them (a jail script, for
+example) should call `GetActiveCharacter` and `SaveState` directly instead:
 
 ```lua
 local character, err = exports.fw_characters:GetActiveCharacter(source)
@@ -525,16 +592,16 @@ if not ok then
 end
 ```
 
-## Server window
+### Server console
 
-These do nothing when a player types them in chat.
+These are inert if a player types them in chat.
 
-| Command | What it does |
+| Command | Effect |
 | --- | --- |
-| `fw_characters` | Prints whether the resource is ready, and how many players have a character selected. |
+| `fw_characters` | Prints readiness and how many players currently have a character selected. |
 | `fw_char_list <serverId>` | Lists that player's characters. |
-| `fw_char_create <serverId> <firstName> <lastName> <male\|female> [YYYY-MM-DD]` | Creates one. Names cannot contain a space here. It does not select the new character. |
+| `fw_char_create <serverId> <firstName> <lastName> <male\|female> [YYYY-MM-DD]` | Creates a character (names can't contain spaces here). Doesn't select it. |
 | `fw_char_select <serverId> <characterId>` | Selects that character. |
 | `fw_char_delete <serverId> <characterId>` | Deletes that character. |
 
-`serverId` is the `source` printed by `fw_health`.
+`serverId` is the `source` value printed by `fw_health` (see [fw_core](/api/fw-core)).

@@ -1,25 +1,111 @@
 ---
 title: "fw_weapons"
-description: "Runs on the server and on the client. This is the weapon kit: the guns and tools the character has equipped, separate from the bag."
+description: "Server and client resource that tracks each character's equipped weapon kit, gunbelt, and ammunition, separate from the satchel."
 ---
 
-Runs on the server and on the client. This is the weapon kit: the guns and tools the character has equipped, separate from the bag.
+## Overview
 
-The bag still holds the item. Equipping takes it out of the bag and puts it on a slot. Unequipping puts it back.
+`fw_weapons` is the equipped weapon kit: the guns and tools a character has on their person, as
+opposed to sitting in the bag. It sits alongside [fw_satchel](/api/fw-satchel) in the dependency
+chain — both depend on [fw_inventory](/api/fw-inventory) for the underlying items, and the bag
+screen in `fw_satchel` draws `fw_weapons`' loadout and gunbelt UI directly. `fw_weapons` also reads
+the player's gunbelt and offhand holster from [fw_clothing](/api/fw-clothing) to decide which
+slots are even available. Equipping an item takes it out of the satchel and puts it on a loadout
+slot; unequipping puts it back.
 
-The slots are `revolver_1` (right revolver), `revolver_2` (left revolver), `longarm`, `bow`, `lasso`, `knife`, `lantern`, `binoculars`, and `fishingrod` (fishing pole).
+## Usage
 
-A sidearm needs a gunbelt, and so does the knife. The left revolver also needs the offhand holster, and the right revolver has to be filled first. Dragging a gun onto the empty left slot shows `Equip the right revolver first.` Taking the right revolver off while the left one is still there shows `Take the left revolver off first.` `fw_weapons` reads the belt and holster from [fw_clothing](/api/fw-clothing). If the gunbelt comes off, the right revolver, the left revolver, and the knife all go back to the bag. If just the offhand holster comes off, only the left revolver goes back. If the bag is full, the player sees `Make room in the satchel first.`
+### Loadout slots
 
-`source` is the client id of the player who triggered the event. It changes every time they join. `nil` means there is no value.
+There are nine loadout slots: `revolver_1` (right hip), `revolver_2` (left hip), `longarm`, `bow`,
+`lasso`, `knife`, `lantern`, `binoculars`, and `fishingrod`. The player drags an item from the bag
+onto a slot to equip it, and drags it back to the bag (or right-clicks it) to unequip it.
 
-What the player does with the belt and with ammunition is on the [weapons](/player/weapons) page. The rules below are the ones the calls refuse.
+Sidearms and the knife need a gunbelt worn first:
 
-## Exports
+- `revolver_1`, `revolver_2`, and `knife` all require a gunbelt. Without one, the client is
+  rejected with `Put on a gunbelt first.`
+- `revolver_2` (the left hip) additionally requires the offhand holster. Without it:
+  `Put on another holster first.`
+- `revolver_2` can only be filled once `revolver_1` already holds a gun. Dragging a revolver onto
+  the empty left slot while the right is empty gets `Equip the right revolver first.`
+- Unequipping `revolver_1` while `revolver_2` still holds a gun is refused with
+  `Take the left revolver off first.`
 
-### GetKit
+Taking off clothing cascades through the kit: removing the gunbelt sends the right revolver, the
+left revolver, and the knife all back to the satchel at once. Removing just the offhand holster
+sends only the left revolver back. If the satchel doesn't have room for what's being returned, the
+clothing change itself is refused with `Make room in the satchel first.`
 
-Runs on the server. A snapshot of the kit for the character this player is playing. You get nil when this player has not selected a character yet, when the kit is still loading right after they did, or when `fw_weapons` itself has not started yet. Changing the snapshot does not save.
+A weapon currently on the belt is not in the satchel, so it isn't available to
+[fw_trade](/api/fw-trade) — unequip it back into the bag before trading it.
+
+Right-clicking a filled loadout slot offers **Inspect** and **Clean**. Inspect draws the weapon and
+plays its inspect animation, closing the bag first so the player can see it; it only works for guns
+— a knife, lasso, lantern, binoculars, bow, or fishing pole can't be inspected this way. Clean is on
+the menu but doesn't do anything yet.
+
+### Ammunition
+
+Ammo items — a box of cartridges or a bundle of arrows — live in the satchel like any other item,
+separate from the clothing gunbelt itself. Using one from the bag loads rounds onto the character,
+not into a specific gun:
+
+- A box takes about two seconds to load, during which the bag stays open and a revolver-cylinder
+  loading prompt shows at the bottom right. Pressing Backspace closes the bag and cancels the load;
+  the box stays in the satchel, untouched.
+- A bundle of arrows applies instantly, with no loading delay.
+- If that ammo type is already at its carry limit, the item isn't consumed and the player sees
+  `You cannot carry any more of that ammunition.`
+
+Loaded rounds stay on the character, not the gun — drawing the weapon and pressing reload pulls
+from that pool, and firing spends it, without ever touching the satchel again. Two guns that share
+an ammo type (two Cattlemen, for example) draw from the same pool. One box of revolver rounds adds
+12, up to a carry limit of 200.
+
+The gunbelt panel (opened from its own button, next to the loadout, and closed automatically when
+the bag closes) shows one icon per ammo type currently above zero, with the held count in the
+corner; hovering an icon shows its name. A type sitting at zero drops off the panel display, off the
+weapon wheel, and off the gunbelt entirely. An empty belt shows `Nothing on the belt.`
+
+To put ammo back in the satchel, drag an icon from the gunbelt panel onto the bag, or right-click it
+and choose **Unload** — this returns exactly one full box and removes that many rounds from the
+character. If fewer than a full box remain, the menu offers **Empty** instead, which clears the
+remainder without returning an item (a half-used box can't be turned back into a full one). Dragging
+a short remainder onto the satchel is refused with `Not a full box.`, leaving the rounds in place.
+If the satchel has no room for the returned box, nothing changes and the player sees
+`You cannot carry any more of those.`
+
+Each ammo type tracks its own limit independently — unloading express revolver rounds frees room
+for more express rounds, not for regular ones.
+
+See [Core concepts](/guides/concepts) for `source`, `nil`, and snapshot semantics used throughout
+the exports below.
+
+## Developer Guide
+
+| Export / Event | Side | Summary |
+| --- | --- | --- |
+| `GetKit(source)` | Server | Snapshot of one player's equipped slots. |
+| `GetKit()` | Client | Snapshot of the local player's equipped slots. |
+| `GetBelt()` | Client | Ammo rows currently held, one per type above zero. |
+| `Inspect(slotId)` | Client | Plays the inspect animation for a filled gun slot. |
+| `fw_weapons:updated` | Client, local | Fires whenever the local kit changes. |
+| `fw_weapons:kitApplied` | Client, local | Fires once the spawn kit is applied to the current ped. |
+| `fw_weapons:kit` | Client, networked | Server pushes the kit the client should display. |
+| `fw_weapons:rejected` | Client, networked | Server reports why an equip/unequip/move/ammo action failed. |
+| `fw_weapons:wear` | Server, networked | Client reports a gunbelt/offhand holster change. |
+| `fw_weapons:equip` | Server, networked | Client asks to equip a satchel item onto a slot. |
+| `fw_weapons:unequip` | Server, networked | Client asks to return a slot's item to the satchel. |
+| `fw_weapons:move` | Server, networked | Client asks to swap two slots. |
+| `fw_weapons:unload` | Server, networked | Client asks to unload or empty an ammo type. |
+
+### GetKit (server)
+
+A snapshot of the equipped-slot table for the character the given player is using. Returns `nil`
+when the player has no character selected, when the kit is still loading right after selection, or
+when `fw_weapons` itself hasn't started. Like all snapshots, mutating the returned table has no
+effect — see [Core concepts](/guides/concepts).
 
 ```lua
 --- The equipped slots, or nil when this player has no kit yet.
@@ -28,11 +114,12 @@ Runs on the server. A snapshot of the kit for the character this player is playi
 exports.fw_weapons:GetKit(source)
 ```
 
-Each slot is `false` when it is empty. When it holds something, it has `name`, `count`, `metadata`, `hash`, `kit`, and `rotated`. `name` is the item name. `kit` is the kind of slot it belongs on, such as `revolver` or `melee`.
-
-A sheriff script can refuse to start a duel when the player has no sidearm:
+Each slot key is either `false` (empty) or a table with `name`, `count`, `metadata`, `hash`, `kit`,
+and `rotated`. `kit` identifies the slot category the item belongs to, such as `revolver` or
+`melee`.
 
 ```lua
+-- A duel script refusing to start without a sidearm equipped.
 local kit = exports.fw_weapons:GetKit(source)
 if kit == nil or kit.revolver_1 == false then
     return
@@ -40,9 +127,9 @@ end
 print(kit.revolver_1.name)
 ```
 
-### GetKit
+### GetKit (client)
 
-Runs on the client. The same snapshot, for the local player.
+The same snapshot shape, for the local player, called from the client side.
 
 ```lua
 --- The equipped slots on this client.
@@ -50,7 +137,9 @@ Runs on the client. The same snapshot, for the local player.
 exports.fw_weapons:GetKit()
 ```
 
-Before the server has sent a kit, this can be an empty table with no slot keys at all yet, not a table where every slot is `false`. Check with `type(...) == 'table'` rather than only `~= false`, so you don't try to read a field off nothing:
+Before the server has sent a kit at all, this can be an empty table with no slot keys present yet
+— not a table where every slot is `false`. Check with `type(...) == 'table'` rather than just
+`~= false` so you don't try to index into nothing:
 
 ```lua
 local kit = exports.fw_weapons:GetKit()
@@ -61,9 +150,10 @@ end
 
 ### GetBelt
 
-Runs on the client. The rounds on this character. One row for each kind above zero. `count` includes rounds already in a gun. `max` is the most of that kind the character can hold. `refill` is how many rounds make one full box. An empty list means the belt is empty. The list is only the kinds above zero, so a kind you have used up is not in it.
-
-The bag draws this on the gunbelt next to the loadout.
+Client-side. Returns the ammo rows currently held — one entry per ammo type above zero. `count`
+includes rounds already chambered in a gun; `max` is the carry cap for that type; `refill` is how
+many rounds one box/bundle adds. A type at zero is omitted entirely, so an empty belt returns an
+empty list. This is what the gunbelt panel renders next to the loadout.
 
 ```lua
 --- Rounds on this character. One row for each kind above zero.
@@ -80,9 +170,10 @@ end
 
 ### Inspect
 
-Runs on the client. Draws the gun in that loadout slot and plays the inspect hold. The bag closes first, so the player can see it. You get no when that slot is empty, when the thing in it is not a gun, or when an inspect is already playing.
-
-A knife, lasso, lantern, binoculars, bow, or fishing pole cannot be inspected this way. Clean is on the same right-click menu, and it does nothing yet.
+Client-side. Draws the weapon in the given loadout slot and plays its inspect-hold animation,
+closing the bag first. Returns `false` when the slot is empty, when the equipped item isn't a gun
+(a knife, lasso, lantern, binoculars, bow, and fishing pole are all excluded), or when an inspect is
+already playing. "Clean" lives on the same right-click menu but currently does nothing.
 
 ```lua
 --- Draws the gun in this loadout slot and plays the inspect hold.
@@ -92,7 +183,8 @@ A knife, lasso, lantern, binoculars, bow, or fishing pole cannot be inspected th
 exports.fw_weapons:Inspect(slotId)
 ```
 
-`slotId` is a loadout slot name, such as `revolver_1` or `longarm`. The right-click menu on a filled loadout slot calls this for Inspect.
+`slotId` is one of the nine loadout slot names (for example `revolver_1` or `longarm`). This is
+what the right-click "Inspect" menu entry on a filled loadout slot calls.
 
 ```lua
 local started = exports.fw_weapons:Inspect('revolver_1')
@@ -101,15 +193,16 @@ if not started then
 end
 ```
 
-## Events
+### Events
 
-A server event is heard with `AddEventHandler`. A client event from the server is heard with `RegisterNetEvent`. The client sends one with `TriggerServerEvent`. Your script hears one only if it is already running. Put the listener at the top of your script.
+See [Core concepts](/guides/concepts) for the general local-vs-networked event conventions this
+section assumes.
 
-### fw_weapons:updated
+#### fw_weapons:updated
 
-Local event on the client, raised with `TriggerEvent` and heard with `AddEventHandler`. Sent after the kit on this computer changes, including the first time it arrives from the server. `kit` is a snapshot. Ask `GetKit` when you need a fresh one.
-
-A holster script can watch for a rifle being put on the back:
+Local client event. Fires whenever the kit on this machine changes, including the first time it
+arrives from the server. The payload `kit` is a snapshot — call `GetKit` if you need a fresh one
+later.
 
 ```lua
 ---@param kit table
@@ -120,20 +213,23 @@ AddEventHandler('fw_weapons:updated', function(kit)
 end)
 ```
 
-### fw_weapons:kitApplied
+#### fw_weapons:kitApplied
 
-Stays on the client. Sent when the kit has been put on the ped that exists after `fw_creator:appearanceReady`. The spawn cover waits for this, then fades the world in. It is not sent for an ordinary outfit change.
+Local client event, no payload. Fires once the kit has been applied to the ped that exists after
+`fw_creator:appearanceReady` — the spawn-loading cover waits for this before fading the world in.
+It does not fire for an ordinary outfit change.
 
 ```lua
 --- The spawn kit is on the current ped.
----@return nil
 AddEventHandler('fw_weapons:kitApplied', function()
 end)
 ```
 
-### fw_weapons:kit
+#### fw_weapons:kit
 
-Networked event, sent from the server to the client with `TriggerClientEvent` and heard there with `RegisterNetEvent`. This is the kit they should show. `fw_weapons` already applies it and then sends `fw_weapons:updated`. Listen here only if you are drawing your own loadout.
+Networked, server → client. Carries the kit the client should display. `fw_weapons` already
+applies it and follows up with `fw_weapons:updated`; listen here directly only if you're drawing
+your own loadout UI instead of relying on the default.
 
 ```lua
 ---@param kit table
@@ -141,9 +237,10 @@ RegisterNetEvent('fw_weapons:kit', function(kit)
 end)
 ```
 
-### fw_weapons:rejected
+#### fw_weapons:rejected
 
-Networked event, sent from the server to the client with `TriggerClientEvent` and heard there with `RegisterNetEvent`. `reason` is a short line. The satchel shows it. Listen here if your own screen should show that line.
+Networked, server → client. `reason` is a short, user-facing line; the satchel UI already displays
+it. Listen here if your own UI needs to show the same message.
 
 ```lua
 ---@param reason string
@@ -152,32 +249,34 @@ RegisterNetEvent('fw_weapons:rejected', function(reason)
 end)
 ```
 
-This is sent whenever `fw_weapons:wear`, `fw_weapons:equip`, `fw_weapons:unequip`, or `fw_weapons:move` (described below) could not be done, when an ammo box or a bundle of arrows could not be used, and when rounds could not be taken off the gunbelt. The possible lines are:
+This fires whenever `fw_weapons:wear`, `fw_weapons:equip`, `fw_weapons:unequip`, or
+`fw_weapons:move` can't be completed, when an ammo box or arrow bundle can't be used, or when
+unloading rounds from the gunbelt fails.
 
 | Reason | When |
 | --- | --- |
-| `Select a character first.` | This player is not playing a character. |
-| `The kit is still loading.` | A character was just selected and the saved kit has not finished loading yet. Try again shortly. |
-| `That item is not in the satchel.` | The placement id passed to `fw_weapons:equip` is not in the bag. |
-| `That does not fit there.` | The slot name is not one of the nine listed above, or the item's `kit` does not match the slot it was aimed at. |
-| `That slot is empty.` | `fw_weapons:unequip` or `fw_weapons:move` named a slot that has nothing on it. |
-| `Put on a gunbelt first.` | `revolver_1`, `revolver_2`, or `knife` was used with no gunbelt worn. |
-| `Put on another holster first.` | `revolver_2` was used with no offhand holster worn. |
+| `Select a character first.` | This player isn't playing a character. |
+| `The kit is still loading.` | A character was just selected and the saved kit hasn't finished loading. Retry shortly. |
+| `That item is not in the satchel.` | The placement id passed to `fw_weapons:equip` isn't in the bag. |
+| `That does not fit there.` | The slot name isn't one of the nine valid slots, or the item's `kit` doesn't match the targeted slot. |
+| `That slot is empty.` | `fw_weapons:unequip` or `fw_weapons:move` named a slot with nothing on it. |
+| `Put on a gunbelt first.` | `revolver_1`, `revolver_2`, or `knife` was targeted with no gunbelt worn. |
+| `Put on another holster first.` | `revolver_2` was targeted with no offhand holster worn. |
 | `Equip the right revolver first.` | The left slot would end up holding a gun while the right slot stays empty. |
 | `Take the left revolver off first.` | The right slot would be cleared while the left slot still holds a gun. |
-| `Make room in the satchel first.` | The bag has no space for the item that needs to go back into it. |
-| `The kit is busy.` | Another equip, unequip, or move for this player has not finished yet. Try again shortly. |
-| `Could not save the kit.` | The database could not store the change. Rare. The action did not happen. |
-| `You cannot carry any more of that ammunition.` | Using an ammo box or arrows would go past the carry limit for that kind. The item stays in the satchel. |
-| `That box is gone.` | The ammo item was no longer in the satchel when the use finished. |
-| `You cannot carry any more of those.` | Unloading a full box would not fit in the satchel. The rounds stay on the character. |
-| `Not a full box.` | A short remainder was dragged back onto the satchel. The rounds stay. Choose Empty on the icon to clear them. |
+| `Make room in the satchel first.` | The bag has no space for an item that needs to return to it. |
+| `The kit is busy.` | Another equip/unequip/move for this player hasn't finished yet. Retry shortly. |
+| `Could not save the kit.` | The database couldn't store the change. Rare; the action did not happen. |
+| `You cannot carry any more of that ammunition.` | Using a box or arrows would exceed the carry limit for that type. The item stays in the satchel. |
+| `That box is gone.` | The ammo item was no longer in the satchel by the time the use completed. |
+| `You cannot carry any more of those.` | Unloading a full box wouldn't fit in the satchel. The rounds stay on the character. |
+| `Not a full box.` | A short remainder was dragged onto the satchel. The rounds stay; use "Empty" to clear them. |
 
-### fw_weapons:wear
+#### fw_weapons:wear
 
-Networked event, sent from the client to the server with `TriggerServerEvent` and heard there with `RegisterNetEvent`. `fw_weapons` sends it itself when the gunbelt or the offhand holster changes. `belt` and `offhand` are yes or no.
-
-Another script should not send this. Change the clothes with [fw_clothing](/api/fw-clothing). The kit follows.
+Networked, client → server. `fw_weapons` sends this itself whenever the gunbelt or offhand holster
+changes. `belt` and `offhand` are booleans. Another script should never send this directly — change
+clothing through [fw_clothing](/api/fw-clothing) and the kit will follow automatically.
 
 ```lua
 ---@param belt boolean
@@ -185,13 +284,19 @@ Another script should not send this. Change the clothes with [fw_clothing](/api/
 TriggerServerEvent('fw_weapons:wear', belt, offhand)
 ```
 
-### fw_weapons:equip
+#### fw_weapons:equip
 
-Networked event, sent from the client to the server with `TriggerServerEvent` and heard there with `RegisterNetEvent`. The satchel sends this when the player drops a bag item onto a loadout slot.
+Networked, client → server. Sent by the satchel UI when the player drops a bag item onto a loadout
+slot.
 
-`placementId` is the `id` from [GetItems](/api/fw-inventory). `slotId` is one of the slot names above. The item's `kit` field has to match that slot. A revolver goes on `revolver_1` (the right hip) or `revolver_2` (the left hip). The right slot has to already hold a gun before the left slot will take one. `revolver_1`, `revolver_2`, and `knife` all need a gunbelt worn first, and `revolver_2` also needs the offhand holster. A rifle goes on `longarm`. A fishing pole goes on `fishingrod`. The item name for the shipped pole is `weapon_fishingrod`, and its `kit` is `fishingrod`.
+`placementId` is the `id` from [GetItems](/api/fw-inventory#getitems). `slotId` is one of the nine
+slot names. The item's `kit` field must match the targeted slot: a revolver goes on `revolver_1` or
+`revolver_2`, a rifle on `longarm`, a fishing pole on `fishingrod` (the shipped pole's item name is
+`weapon_fishingrod`, with `kit = 'fishingrod'`). `revolver_1`/`revolver_2`/`knife` need a gunbelt;
+`revolver_2` additionally needs the offhand holster; `revolver_1` must already hold a gun before
+`revolver_2` will accept one.
 
-If it fails, the client gets `fw_weapons:rejected` with one of the reasons listed above.
+On failure, the client receives `fw_weapons:rejected` with one of the reasons listed above.
 
 ```lua
 ---@param placementId integer
@@ -199,9 +304,8 @@ If it fails, the client gets `fw_weapons:rejected` with one of the reasons liste
 TriggerServerEvent('fw_weapons:equip', placementId, slotId)
 ```
 
-A camp script can put the cattleman already in the bag onto the hip:
-
 ```lua
+-- A camp script putting a cattleman already in the bag onto the hip.
 local items = exports.fw_inventory:GetItems(source)
 for index = 1, #items do
     if items[index].name == 'weapon_revolver_cattleman' then
@@ -211,21 +315,25 @@ for index = 1, #items do
 end
 ```
 
-On the client, after that event:
-
 ```lua
+-- Client side, after that event:
 RegisterNetEvent('my_camp:equip', function(placementId)
     TriggerServerEvent('fw_weapons:equip', placementId, 'revolver_1')
 end)
 ```
 
-Giving a weapon the player does not already hold is `AddItem` on [fw_inventory](/api/fw-inventory). They equip it from the loadout after that.
+Giving a player a weapon they don't already hold is `AddItem` on
+[fw_inventory](/api/fw-inventory) — they equip it from the loadout themselves afterward.
 
-### fw_weapons:unequip
+#### fw_weapons:unequip
 
-Networked event, sent from the client to the server with `TriggerServerEvent` and heard there with `RegisterNetEvent`. Puts that slot back into the bag.
+Networked, client → server. Returns a slot's item to the bag.
 
-`slotId` is the slot name. It has to already hold something, and taking the right revolver off while the left one is still in place is refused with `Take the left revolver off first.` `x` and `y` are the bag square to aim for, with `0, 0` at the top left. `rotated` turns the item if that item can turn. If that square does not fit, the item is placed anywhere that does. If the bag cannot take it, nothing moves, and the reason is `Make room in the satchel first.`
+`slotId` must currently hold something; unequipping `revolver_1` while `revolver_2` still holds a
+gun is refused (`Take the left revolver off first.`). `x`/`y` is the preferred bag cell (`0, 0` is
+top-left); `rotated` turns the item if it's rotatable. If the preferred cell doesn't fit, the item
+is placed anywhere that does. If nothing fits, nothing moves and the client gets
+`Make room in the satchel first.`
 
 ```lua
 ---@param slotId string
@@ -235,11 +343,14 @@ Networked event, sent from the client to the server with `TriggerServerEvent` an
 TriggerServerEvent('fw_weapons:unequip', 'knife', 0, 0, false)
 ```
 
-### fw_weapons:move
+#### fw_weapons:move
 
-Networked event, sent from the client to the server with `TriggerServerEvent` and heard there with `RegisterNetEvent`. Swaps two slots.
+Networked, client → server. Swaps two loadout slots.
 
-`fromId` and `toId` both have to be real slots, and each cannot be empty. The item leaving `fromId` has to be allowed on `toId`, and if `toId` already holds something, that item has to be allowed back on `fromId` too — a swap only goes through when both items fit both ways. Moving into `revolver_1`, `revolver_2`, or `knife` needs the same gunbelt (and, for `revolver_2`, offhand holster) as equipping does.
+Both `fromId` and `toId` must name real slots and neither can be empty. The item leaving `fromId`
+must be allowed on `toId`, and if `toId` already holds something, that item must be allowed back on
+`fromId` — the swap only goes through when both items fit both ways. Moving into
+`revolver_1`/`revolver_2`/`knife` is subject to the same gunbelt/offhand requirements as equipping.
 
 ```lua
 ---@param fromId string
@@ -247,21 +358,14 @@ Networked event, sent from the client to the server with `TriggerServerEvent` an
 TriggerServerEvent('fw_weapons:move', 'revolver_1', 'revolver_2')
 ```
 
-Swaps the two revolvers when both slots already hold a gun. Moving the right revolver onto an empty left slot is refused with `Equip the right revolver first.`
+Swaps the two revolvers when both already hold a gun. Moving the right revolver onto an empty left
+slot is refused with `Equip the right revolver first.`
 
-## Ammo
+### fw_weapons:unload
 
-Ammo in the satchel is a box, or a bundle of arrows. It is not the clothing gunbelt. Using it from the satchel puts rounds on the character. A box takes about two seconds. The bag stays open, and the revolver-cylinder loading prompt shows at the bottom right. Backspace closes the bag. A box that is still opening is cancelled, and the box stays in the bag. Arrows apply right away. If that kind is already at its limit, the item is not used, and the player sees `You cannot carry any more of that ammunition.`
-
-Those rounds stay on the character. Firing and reloading spend them. The satchel is not charged again. A report from the client can lower a count, including down to zero. A higher count from the client is ignored. Using a box still adds its rounds. Two guns that take the same rounds, such as two Cattlemen, share that pool. The count is saved on the character and put back the next time that character is selected. The bag shows the kinds above zero on the gunbelt, next to the loadout. Read that list with `GetBelt`.
-
-To take rounds off, drag that kind's icon from the gunbelt onto the satchel, or right-click it and choose Unload. One full box goes back into the bag, and those rounds come off. The box comes back right away, and the bag stays open. If the bag cannot hold that box, nothing changes, and the player sees `You cannot carry any more of those.`
-
-Each kind has its own limit. Taking express revolver rounds off frees room for more express rounds. It does not raise the limit on regular revolver rounds. When a kind hits zero it drops off the weapon wheel and off the gunbelt.
-
-If fewer than a full box are left, the menu says Empty. Empty clears the leftover and does not give an item, so a half-used box cannot be turned back into a full one. Dragging a short stack onto the satchel shows `Not a full box.` and leaves the rounds in place. Right-click Empty is how that kind is cleared.
-
-The satchel sends the ammo type, not a count. Leave this call to the bag screen.
+Networked, client → server. Unloads (or empties) one ammo type from the gunbelt back into the
+satchel. This is what the satchel UI sends — leave it to the bag screen rather than calling it
+directly from another script.
 
 ```lua
 ---@param ammoType string
@@ -269,12 +373,15 @@ The satchel sends the ammo type, not a count. Leave this call to the bag screen.
 TriggerServerEvent('fw_weapons:unload', 'AMMO_REVOLVER', false)
 ```
 
-`ammoType` is the game ammo name, such as `AMMO_REVOLVER`. `empty` is yes only for the Empty choice. A drag sends no. A box comes back when a full box of that kind is on the character and the bag can hold it. Those rounds then come off. Empty clears a short remainder and gives nothing.
+`ammoType` is the in-game ammo name (for example `AMMO_REVOLVER`). `empty` is `true` only for the
+"Empty" menu choice; a drag always sends `false`. On a normal unload, one full box returns to the
+satchel if a full box's worth is on the character and the bag has room — those rounds then come off
+the character. "Empty" clears a short remainder and returns nothing.
 
-A shop gives a box with `AddItem`, on the [inventory](/api/fw-inventory) page. One revolver box adds 12 rounds, up to 200. The player uses the box, draws the gun, and presses reload.
+A shop or script grants ammo with `AddItem` on [fw_inventory](/api/fw-inventory) — one revolver box
+adds 12 rounds, up to 200. There is no export on this page for loading a gun directly; the player
+loads by using the ammo item from the satchel, then drawing and reloading in the normal RDR3 way.
 
-There is no call on this page for loading a gun by hand.
+### State bags
 
-## State bags
-
-This resource does not set one. Read the kit with `GetKit`.
+`fw_weapons` doesn't set a state bag. Read the equipped kit with `GetKit` instead.

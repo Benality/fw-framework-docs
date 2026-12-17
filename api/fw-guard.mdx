@@ -1,25 +1,59 @@
 ---
 title: "fw_guard"
-description: "Report one fact after your script commits a change. The guard writes it in a batch."
+description: "Append-only audit log that other resources report facts to, with rule-based staff alerts for suspicious patterns."
 ---
 
-Runs on the server. This is the log the rest of the framework writes to. A pouch, a mission payout, and a reputation change are the same kind of fact. Your script calls `Record` from the function that just decided to make the change. You do not edit `fw_guard` to be included, and you do not keep a second log.
+## Overview
 
-`source` is the client id of the player who triggered the event. It changes every time they join. `nil` means there is no value.
+`fw_guard` is the framework's audit trail. Any resource that commits an economic or state change —
+a dropped pouch, a mission payout, a reputation change — reports it as a single "fact" via one
+export, `Record`. `fw_guard` batches those facts to the database and, based on configurable rules,
+can also raise a staff-visible alert for suspicious patterns (the same item moving between two
+characters on one account, for instance).
 
-A player cannot join while this resource is not ready. [fw_core](/api/fw-core) asks `IsReady` and turns them away when the answer is not yes. The line they see is `The server log is not running. Try again in a moment.`
+`fw_guard` depends on `fw_core` for readiness gating (a player can't join while `fw_guard` isn't
+ready) but otherwise sits beside the rest of the framework — nothing is required to depend on it,
+but most resources that move items, cash, or reputation do call into it.
 
-Ask `IsReady` only when your script starts and wants to know the log can take a fact. A player who is already in the world got past that door. If `Record` still returns a reason, stop the move. That reason means the guard is not ready, or the fact is not usable. A fact that was accepted can still be sitting in memory. A later database problem does not undo the move.
+## Usage
 
-## Exports
+`fw_guard` isn't something a player interacts with — there's no UI or command tied to it directly.
+Two groups use it:
 
-### IsReady
+**Other resources**, which call `exports.fw_guard:Record(fact)` from the same function that just
+committed a change, before the write the player would notice. [fw_inventory](/api/fw-inventory)'s
+`AddItem`/`RemoveItem` already queue `item.in`, `item.out`, `cash.in`, and `cash.out` facts for you
+— a resource that already describes that same movement in its own fact should pass `false` as
+`cause` on the inventory call to avoid a duplicate entry. See [Record](#record) below for the
+integration pattern.
 
-Runs on the server. Yes after the fact table exists. A resource that has only started is not ready yet.
+**Staff**, who review alerts and the underlying fact log on the admin screen. An alert fires when a
+configured rule matches (for example, the same item leaving one character and arriving on another
+character of the same account); dismissing an alert marks it read but doesn't undo anything.
+
+A player is refused connection while `fw_guard` isn't ready, with the message "The server log is
+not running. Try again in a moment." — `fw_core` checks `fw_guard:IsReady()` as part of admitting a
+connection.
+
+## Developer Guide
+
+See [Core concepts](/guides/concepts) for `source` semantics, `nil` returns, and the `Logger`
+convention.
+
+Call `IsReady()` once, when your own resource starts, to confirm the fact table exists before you
+rely on `Record`. A player who's already in the world got past `fw_core`'s own `IsReady` gate, so
+you generally don't need to re-check it per-call — but `Record` can still return a reason (meaning
+`fw_guard` isn't ready, or the fact itself is invalid), and you should stop the player-facing action
+when it does. A fact that's been accepted can still be sitting in memory waiting for the next
+batch write — a later database failure doesn't undo the action that already happened.
+
+### Exports
+
+#### IsReady
 
 ```lua
---- True when a fact can be stored.
----@return boolean
+--- True once the fact table exists and facts can be recorded.
+---@return boolean ready
 exports.fw_guard:IsReady()
 ```
 
@@ -29,36 +63,45 @@ while not exports.fw_guard:IsReady() do
 end
 ```
 
-### Record
-
-Runs on the server. Checks the fact and keeps it in memory. You get `nil` when the move may continue. You get a reason when you must stop. The reason is `The server log is not running.` when the guard cannot take the fact, or `Select a character first.` when that player has no character.
-
-The row reaches the database in a batch, about once a minute, or sooner when about 100 facts are waiting. Those two numbers are `flushSeconds` and `flushCount` in `shared/config.lua`. A restart writes what is still waiting. A crash can lose the facts that have not been written yet. The time on the row is when the batch was written, so it can be about a minute after the move.
-
-Call it in the same function, with the cause you already know, before the write that the player would notice. If you get a reason, return before that write.
+#### Record
 
 ```lua
---- Queues one fact for this player.
---- Nil when the move may continue. A reason when the caller must stop.
+--- Queues one fact for batched write.
+--- Returns nil if the caller may proceed, or a reason string if the caller must stop.
 ---@param fact table
 ---@return string|nil reason
 exports.fw_guard:Record(fact)
 ```
 
-`fact` is a table.
+Returns `nil` when the fact was accepted and the calling action may continue. Returns a reason
+string — `The server log is not running.` if `fw_guard` can't accept it, or
+`Select a character first.` if the player has no active character — when the caller must stop.
+Call `Record` in the same function that decided on the change, using the cause you already know,
+and return before the write the player would notice if a reason comes back.
 
-- `source` is the player. The guard reads the account and the character they are playing.
-- `characterId` is optional. Pass it when the character is not the one they are playing yet, such as the moment they are created. It still has to be a character on that account.
-- `action` is a short name you choose, such as `drop`, `give`, `cash.in`, `reputation.add`, or `mission.paid`. Use lowercase letters, digits, underscore, and a dot. Keep it to 32 characters.
-- `subject` is the container, the box, the mission, or the reputation class. Leave it out when the fact is only about items or dollars.
-- `flow` is `in` when something arrived, or `out` when something left. Leave it out when nothing moved.
-- `items` is a list of `{ name = 'canned_beans', count = 4 }`. Leave it out when no items moved.
-- `cash` is whole dollars. Leave it out when no dollars moved.
-- `detail` is a small table of extra words, such as the union and the standing. A dropped or given pouch uses it for the pouch name, the piles inside, and the dollars in those piles. It is stored as JSON.
-- `cause` is who decided: `player`, `shop`, `mission`, `admin`, `weapon`, or `start`. Leave it out and the cause is `player`.
-- `otherSource` is the other player's `source` when the fact is a give or a trade. The guard reads that player's account and character. Leave it out when nobody else was involved.
+Facts reach the database in batches, roughly once a minute or sooner once about 100 are queued (
+`flushSeconds` / `flushCount` in `shared/config.lua`). A resource restart flushes whatever's still
+queued; a crash can lose facts that haven't been flushed yet. The `created_at` timestamp on the
+row reflects when the batch was written, so it can lag the actual action by up to a minute.
 
-The guard also stores `location` from that player's ped on the server. Do not put coordinates on the fact. Staff can read the spot on a fact row, and on an open alert, to see whether a shop buy or a transfer happened near the place it claims.
+`fact` fields:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `source` | yes | The player. `fw_guard` reads their account and active character from this. |
+| `characterId` | no | Pass explicitly when the fact is about a character other than the one currently active (for example, at character-creation time). Must still be a character on that account. |
+| `action` | yes | A short caller-chosen label, e.g. `drop`, `give`, `cash.in`, `reputation.add`, `mission.paid`. Lowercase letters, digits, underscore, and dot only; max 32 characters. |
+| `subject` | no | The container, box, mission, or reputation class involved. Omit for a fact that's only about items or cash with no named subject. |
+| `flow` | no | `in` when something arrived, `out` when something left. Omit if nothing moved. |
+| `items` | no | List of `{ name = 'canned_beans', count = 4 }`. Omit if no items moved. |
+| `cash` | no | Whole-dollar amount. Omit if no cash moved. |
+| `detail` | no | Small table of extra context (e.g. union and standing for a mission payout, or pouch contents for a drop). Stored as JSON. |
+| `cause` | no | Who decided: `player`, `shop`, `mission`, `admin`, `weapon`, or `start`. Defaults to `player`. |
+| `otherSource` | no | The other player's `source`, for a give or trade. `fw_guard` reads that player's account and character too. Omit when no one else was involved. |
+
+`fw_guard` also records `location` itself, read from the reporting player's server-side ped — don't
+pass coordinates in `fact`. Staff can cross-reference the recorded location on a fact or alert
+against where a shop purchase or transfer claims to have happened.
 
 ```lua
 local reason = exports.fw_guard:Record({
@@ -76,32 +119,52 @@ if reason ~= nil then
 end
 ```
 
-Report the decision your script made. A mission payout is one `mission.paid` fact. Do not also write a cash line for those same dollars. Pass `false` as the cause on [fw_money](/api/fw-money) `AddCash` when the payout fact already includes the dollars.
+Report the decision your resource made, once. A mission payout is a single `mission.paid` fact —
+don't also log a separate cash fact for the same dollars. If you've already described a pile of
+cash or items in your own fact, pass `false` as `cause` on the corresponding
+[fw_money](/api/fw-money) `AddCash` or [fw_inventory](/api/fw-inventory) `AddItem`/`RemoveItem`
+call so that export doesn't queue a duplicate `cash.in`/`item.in` fact for the same movement.
 
-[fw_inventory](/api/fw-inventory) `AddItem` and `RemoveItem` already queue `item.in`, `item.out`, `cash.in`, or `cash.out`. Pass `false` as the cause when your own fact already describes that same pile. A give, a drop, and a pickup are written by the inventory. You do not call `Record` again for those.
+### Rules
 
-## Rules
+Configured in `fw_guard`'s `shared/config.lua`. Each rule has an action:
 
-The rules live in `fw_guard` `shared/config.lua`. A rule has an action.
+- `log` — keep the fact. Every `Record` call does this regardless of rule matches.
+- `alert` — also surface it to staff, once the batch is written (so up to ~1 minute after the
+  action).
+- `refuse` — reserved for a file that wants it, but doesn't actually block the action: the batch
+  is written after the action has already happened, and the configured message isn't shown to the
+  player.
 
-- `log` keeps the fact. Every `Record` does this.
-- `alert` also shows it to staff, after the batch is written.
-- `refuse` is kept for a file that wants it. It does not stop the move. The batch is written after the move has already happened. The sentence in that file is not shown to the player.
+Two rules ship set to `alert` by default — the underlying action (drop, payout, reputation change)
+still goes through either way:
 
-Two rules ship as `alert`. The drop, the payout, and the reputation change still happen. The alert can be about a minute later than the move.
+- `sameAccountSubject` — this account already touched the same container/box on a different
+  character.
+- `sameAccountGoods` — the same item name left one character and arrived on another character of
+  the same account. Shop purchases, mission rewards, admin grants, and starting items don't
+  trigger this rule; they're still logged normally.
 
-`sameAccountSubject` notices when this account already touched the same container or box on a different character. `sameAccountGoods` notices when the same item names left one character and arrived on another character of that account. A shop, a mission, an admin, or the starting dollars do not raise that second rule. They stay in the log.
+Staff adjust the action per rule in config — resources don't need to be modified to silence a
+rule.
 
-Staff change the action in that file. They do not edit your script to silence a rule.
+An alert appears as a row on the admin screen and a warning in the server console. Dismissing it
+marks it read; it doesn't reverse the underlying action. `webhook` is empty by default — set a URL
+to also post each alert as JSON.
 
-An alert is a row staff can read on the admin screen, and a warning in the server window. Dismiss marks it read. It does not undo the move. `webhook` is empty. When a URL is set, that same alert is posted as JSON.
+Facts and alerts older than `keepDays` (default 90) are purged when `fw_guard` starts. The
+same-account rules only look back 72 hours.
 
-Facts and alerts older than 90 days are deleted when the guard becomes ready. That number is `keepDays`. The same-account rules only look back 72 hours.
+### Tables
 
-## Tables
+Don't write these directly — `Record` is the only write path.
 
-Do not write these from your script. `Record` is the call.
+**`fw_guard_fact`** — one row per `Record` call. `player_id` is the account, `character_id` the
+character. `other_player_id`, `other_character_id`, and `other_character_name` are populated when
+`otherSource` was passed. `action`, `subject`, `flow`, `items`, `cash`, `detail`, and `cause` are
+the fields you passed in. `location` is `x,y,z` from the reporting player's server-side ped at
+record time (empty if the ped wasn't available) — you never set this yourself. `created_at` is
+when the batch was written, not when the action happened.
 
-`fw_guard_fact` is one row per `Record`. `player_id` is the account. `character_id` is the character. `other_player_id`, `other_character_id`, and `other_character_name` are the other player when you passed `otherSource`. `action`, `subject`, `flow`, `items`, `cash`, `detail`, and `cause` are the fields you passed. `location` is where that player was standing when `Record` ran, as `x,y,z` from the server ped. You do not pass it. Empty when the ped was gone. `created_at` is when the batch was written.
-
-`fw_guard_alert` is one row when a rule says `alert` or `refuse`. `read_at` stays empty until a staff member dismisses it. The columns are on the [database](/api/database) page.
+**`fw_guard_alert`** — one row per rule match with action `alert` or `refuse`. `read_at` stays
+empty until a staff member dismisses it. Full column reference: [database](/api/database).

@@ -1,131 +1,138 @@
 ---
 title: "fw_core"
-description: "Runs on the server. This is the account for a player who has joined. Your script reads that account here."
+description: "The foundation resource: owns player accounts, server readiness, the API-version check-in, and map/population settings."
 ---
 
-Runs on the server. This is the account for a player who has joined. Your script reads that account here.
+## Overview
 
-The client only prints a log line. Reading an account stays on the server.
+`fw_core` is the resource every other `fw_*` resource depends on. It owns the player account
+record (one row per Rockstar license), tracks whether the framework is ready to accept calls, and
+exposes the API version that every other resource checks in against during startup. It also owns
+a handful of server-wide settings: minimap fog-of-war/exploration, ambient population density, and
+ban messaging.
 
-## Why you check in
+`fw_core` depends only on `oxmysql` and `vorp_lib`. Everything else in the framework —
+`fw_characters` and everything built on top of it, plus `fw_guard`, `fw_admin`, `fw_menu`, and
+`fw_loading` — depends on `fw_core`, directly or indirectly.
 
-`fw_core` has a version written as three numbers, such as `1.1.0`.
+## Usage
 
-Your script only cares about the first number. Right now that number is `1`. It means "these are the calls on this page." The other two numbers can go up when something is added that an old script can ignore. You never pass those two numbers.
+`fw_core` isn't something a player interacts with directly — there's no menu or command tied to
+it. It shows up in two places:
 
-`RegisterResource(1)` is a check-in. You are saying "I was written while the first number was 1." You do not pass your script's name. The server already knows who called.
+**While a player is connecting.** The `join` messages in [Config](#config) are what a player sees
+during the connection screen: a line while their account is being checked, a line if the database
+or the player list isn't ready yet, and refusal messages for a missing Rockstar license, an
+already-connected license, or a failed load. A join is also refused (with the message "The server
+log is not running. Try again in a moment.") if [fw_guard](/api/fw-guard) hasn't reported ready —
+`fw_core` checks that as part of admitting a player.
 
-The check-in does two jobs:
+**From the server console.** Type `fw_health` directly in the server console (not in chat — it
+does nothing for a player who types it there). It prints whether `fw_core` is ready, its version,
+how many players are connected, and which resources have successfully checked in via
+`RegisterResource`. This is the standard way to confirm a resource registered correctly after a
+restart — see `docs/guides/first-resource.mdx` for what a clean boot looks like end to end.
 
-- While this server is still on `1`, the call succeeds. Typing `fw_health` in the server window lists your script.
-- If a later update changes the calls so a script written for `1` would break, the first number becomes `2`. Your script then gets a clear line in the server window, telling you to update it, instead of failing in the middle of someone's visit.
+## Developer Guide
 
-The other calls on this page still work if you skip the check-in. Do it anyway, once, after `IsReady` says yes. The example on the [Write a script](/guides/first-resource) already does this. Copy that.
+See [Core concepts](/guides/concepts) for the server/client split, `source` semantics, `nil`
+returns, snapshot semantics, the `IsReady` → `RegisterResource` check-in pattern, and the `Logger`
+convention — all of it applies here and isn't repeated below.
 
-`GetVersion` and `GetApiVersion` are for looking. A normal script does not call them.
+### Why the check-in exists
 
-## Exports
+`fw_core`'s version (in `fxmanifest.lua`, e.g. `1.1.0`) has an API number: the first digit. A
+script registers the API number it was written against, not its own resource name — `fw_core`
+already knows who's calling via the export context.
 
-### IsReady
+- While the server stays on the same API number, the check-in just succeeds, and the resource
+  shows up in `fw_health`.
+- If a later update changes the exports in a way that would break an older script, `fw_core`'s API
+  number increments. Any script still registering the old number gets a clear, named failure in
+  the console instead of breaking silently mid-session.
 
-Runs on the server. Ask this before you use anything else on this page.
+`GetVersion` and `GetApiVersion` exist for inspection; a normal resource doesn't need to call
+them — `RegisterResource` already does the version comparison for you.
 
-It stays no until two things are done. `fw_core` has a normal version, such as `1.1.0`, and the player list has been created in the database. If the version is wrong, or the player list cannot be created, the server window shows an error. `IsReady` stays no. People trying to join are turned away.
+### Exports
 
-A join is also refused when [fw_guard](/api/fw-guard) does not answer that it is ready. The server window names `fw_guard`. The player sees `The server log is not running. Try again in a moment.`
-
-The server can say `fw_core` has started a moment before this is true. Checking once is too early. Keep checking for about two minutes. The example on the [Write a script](/guides/first-resource) does that.
+#### IsReady
 
 ```lua
---- True when other scripts can use fw_core.
+--- True once fw_core is ready for other resources to call.
 ---@return boolean ready
 exports.fw_core:IsReady()
 ```
 
-```lua
-if not exports.fw_core:IsReady() then
-    return
-end
-```
+Returns `false` until `fw_core` has a valid version string and the player table exists in the
+database. If either check fails, the server console logs an error and `IsReady` stays `false`
+indefinitely — players attempting to join are refused in the meantime. `fw_core` can report as
+*started* slightly before this is true, so poll rather than checking once (see
+[Core concepts](/guides/concepts)).
 
-### GetVersion
-
-Runs on the server. Gives the full version, such as `1.1.0`. A normal script does not need this. It does not check the database. It can give you a version while `IsReady` is still no.
+#### GetVersion
 
 ```lua
---- The version, such as '1.1.0', or nil if the version is not three numbers.
+--- The full version string, e.g. '1.1.0', or nil if the manifest version isn't three numbers.
 ---@return string|nil version
 exports.fw_core:GetVersion()
 ```
 
-```lua
-print(exports.fw_core:GetVersion())
-```
+Doesn't touch the database and can return a value even while `IsReady()` is still `false`.
 
-### GetApiVersion
-
-Runs on the server. Gives the first number of the version, such as `1`. A normal script does not need this. `RegisterResource` already compares that number for you.
+#### GetApiVersion
 
 ```lua
---- The first number of the version, or nil if the version is not three numbers.
+--- The API number (the first digit of the version), or nil if the version isn't three numbers.
 ---@return integer|nil apiVersion
 exports.fw_core:GetApiVersion()
 ```
 
-```lua
-print(exports.fw_core:GetApiVersion())
-```
-
-### RegisterResource
-
-Runs on the server. Check in, as described in [Why you check in](#why-you-check-in). Call it once, from your own script, after `IsReady` says yes.
+#### RegisterResource
 
 ```lua
---- Checks this script in for a set of calls.
---- False when fw_core is not ready, the call did not come from another script, or the number does not match.
+--- Checks this resource in for a given API version.
 ---@param requiredApiVersion integer
 ---@return boolean ok
 ---@return string|nil err
 exports.fw_core:RegisterResource(requiredApiVersion)
 ```
 
-Pass `1`. That is the first number of the version. `1.0` also works. `1.5`, `0`, and words do not. Pass the number this server is on. Passing `2` while the server is on `1` fails, and the reason names both numbers.
+Call once, from your own resource, after `IsReady()` returns `true`. Pass the API number your
+script was written against (currently `1`) — not your resource's name or a minor/patch number.
 
-In the lines below, `your-script` stands in for your script's folder name.
-
-| What you get back | When |
+| Return `err` | When |
 | --- | --- |
-| `fw_core is not ready` | The player list is not ready yet. Keep checking, as on the [Write a script](/guides/first-resource). |
-| `RegisterResource must be called from another resource` | The call came from `fw_core` itself. Put it in your own script. |
-| `your-script: required API version must be a positive integer` | You did not pass a whole number above 0. Pass `1`. |
-| `fw_core API 1 is incompatible with required API 2; your-script needs a newer core` | You asked for `2`, and this server is still on `1`. |
-| `fw_core API 2 is incompatible with required API 1; update your-script for API 2` | A later server is on `2`, and your script still passes `1`. Update the script, then pass `2`. |
-
-The same line is written in the server window log. If it fails, stop there and read the line. The example below does that.
+| `fw_core is not ready` | The player table isn't ready yet. Keep polling `IsReady` first. |
+| `RegisterResource must be called from another resource` | The call came from `fw_core` itself. |
+| `<resource>: required API version must be a positive integer` | You passed something other than a whole number ≥ 1. |
+| `fw_core API 1 is incompatible with required API 2; <resource> needs a newer core` | You requested API `2` but the server is still on `1`. |
+| `fw_core API 2 is incompatible with required API 1; update <resource> for API 2` | The server moved to API `2`; update your script and register `2`. |
 
 ```lua
 local Logger = Import('logger').Logger
 local ok, err = exports.fw_core:RegisterResource(1)
 if not ok then
-    Logger:Error(err, { prefix = 'your-script' })
+    Logger:Error(err, { prefix = 'your-resource' })
     return
 end
 ```
 
-Calling it again from the same script replaces the stored number. Stopping your script removes the check-in. There is no separate call to undo it.
+The same failure line is written to the server console. Calling `RegisterResource` again from the
+same resource replaces the stored check-in; stopping the resource removes it — there's no explicit
+unregister call.
 
-### GetPlayer
-
-Runs on the server. Gives a snapshot of the account for a player who has finished joining. You get nil while they are still connecting, and nil if that `source` is not in the game. Changing the snapshot does not save.
+#### GetPlayer
 
 ```lua
---- The connected account, or nil when that player has not finished joining.
+--- Snapshot of the connected account, or nil if that player hasn't finished joining.
 ---@param source integer
 ---@return table|nil player
 exports.fw_core:GetPlayer(source)
 ```
 
-`source` is the client id of the player who triggered the event. It changes every time they join. The fields are in [Account](#account).
+Returns `nil` while the player is still connecting, and `nil` if `source` isn't a connected client.
+Fields are listed in [Account](#account).
 
 ```lua
 local player = exports.fw_core:GetPlayer(source)
@@ -135,36 +142,28 @@ end
 print(('source %d is account %d'):format(source, player.id))
 ```
 
-### GetPlayerById
-
-Runs on the server. The same account, found by account id instead of `source`. You get nil when that person is offline. This does not look in the database for someone who is not in the game.
+#### GetPlayerById
 
 ```lua
---- The connected account for an account id, or nil when that person is offline.
+--- The same account snapshot, looked up by account id instead of source.
 ---@param playerId integer
 ---@return table|nil player
 exports.fw_core:GetPlayerById(playerId)
 ```
 
-`playerId` is the account id, `fw_players.id`.
+`playerId` is `fw_players.id`. Returns `nil` if that account isn't currently connected — this
+doesn't query the database for an offline account.
+
+#### GetSourceByPlayerId
 
 ```lua
-local player = exports.fw_core:GetPlayerById(1)
-if player == nil then
-    return
-end
-```
-
-### GetSourceByPlayerId
-
-Runs on the server. `source` for an account that is online. You get nil when that person is offline. Use this when you saved an account id and need to send a client event to that player.
-
-```lua
---- `source` for an online account, or nil when that person is offline.
+--- source for an online account, or nil if that account is offline.
 ---@param playerId integer
 ---@return integer|nil source
 exports.fw_core:GetSourceByPlayerId(playerId)
 ```
+
+Use this when you've stored an account id and need a `source` to target a client event.
 
 ```lua
 local target = exports.fw_core:GetSourceByPlayerId(playerId)
@@ -174,25 +173,29 @@ end
 TriggerClientEvent('my_resource:notify', target)
 ```
 
-### SetBan
-
-Runs on the server. Saves a ban on a license, or lifts one. This writes the player list. It does not remove anyone from the server. If they are online, drop them yourself after a ban you want to start now. If you do not, the ban starts the next time they try to join.
-
-`license` is their Rockstar license, including `license:` at the front. You can read it from `GetPlayer` while they are online, or from `fw_admin` in the server window. A license longer than 64 characters is refused with the same reason as a license that does not start with `license:`. That is the size of the license column.
-
-`untilTime` is a whole number of seconds since 1970, the usual unix time. `0` is a ban that does not expire. Pass nil to lift the ban. A time that is already past is refused.
-
-You get `false` and a reason when the player list is not ready, the license is missing or not in the list, or the time is not `0` or a future time. Nothing is written in those cases.
+#### SetBan
 
 ```lua
---- Saves a ban, or lifts one when untilTime is nil.
---- False and a reason when the license or the time is refused, or the save fails.
+--- Saves a ban on a license, or lifts one.
 ---@param license string
----@param untilTime integer|nil 0 does not expire, nil lifts the ban
+---@param untilTime integer|nil 0 = never expires, nil lifts the ban
 ---@return boolean ok
 ---@return string|nil err
 exports.fw_core:SetBan(license, untilTime)
 ```
+
+Writes the player table only — it doesn't remove anyone currently online. If you want the ban to
+take effect immediately, drop the player yourself after calling this; otherwise it takes effect on
+their next connection attempt.
+
+- `license` — the Rockstar license, including the `license:` prefix. Read it from `GetPlayer`
+  while the player is online, or from `fw_admin` in the console. Refused (same error as a
+  malformed prefix) if longer than 64 characters — the size of the database column.
+- `untilTime` — unix time in seconds. `0` bans indefinitely. Pass `nil` to lift an existing ban. A
+  time already in the past is refused.
+
+Returns `false` and a reason (nothing is written) if the player table isn't ready, the license is
+missing or unrecognized, or `untilTime` is invalid.
 
 ```lua
 local Logger = Import('logger').Logger
@@ -203,84 +206,83 @@ end
 
 local ok, err = exports.fw_core:SetBan(player.license, 0)
 if not ok then
-    Logger:Warn(err, { prefix = 'your-script' })
+    Logger:Warn(err, { prefix = 'your-resource' })
     return
 end
 
 DropPlayer(source, 'You are banned from this server.')
 ```
 
-A ban of one day is `os.time() + (24 * 3600)`. Lift it with `SetBan(license, nil)`.
+A one-day ban: `SetBan(license, os.time() + (24 * 3600))`. Lift it with `SetBan(license, nil)`.
 
-## Account
+### Account
 
-`GetPlayer`, `GetPlayerById`, `fw_core:playerLoaded`, and `fw_core:playerDropped` all give you this. It is a snapshot. Changing it does not save.
+Returned by `GetPlayer`, `GetPlayerById`, `fw_core:playerLoaded`, and `fw_core:playerDropped`. This
+is a snapshot (see [Core concepts](/guides/concepts)) — mutating the table has no effect.
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Account id. Save this when something belongs to the person, not to one character. |
-| `source` | Player number for this visit. It changes when they join again. |
-| `license` | Their Rockstar license, including `license:` at the front. |
-| `steam` | Steam id, or nil. |
-| `discord` | Discord id, or nil. |
+| `id` | Account id. Store this for anything that belongs to the person, not to one character. |
+| `source` | Client id for this session. Changes every reconnect. |
+| `license` | Rockstar license, including the `license:` prefix. |
+| `steam` | Steam id, or `nil`. |
+| `discord` | Discord id, or `nil`. |
 | `name` | The name they joined with. |
-| `role` | A label on the account. A new account uses `account.defaultRole` in the config, which starts as `user`. This does not make them an admin. Use [fw_admin](/api/fw-admin). |
-| `characterSlots` | How many characters this account may create. A new account uses `account.defaultCharacterSlots`, which starts at 5. An account that already has a number keeps it. |
-| `warnings` | A stored count. Nothing happens because of it. |
-| `banned` | Always false here. A banned license never finishes joining. |
-| `bannedUntil` | Always 0 here. |
+| `role` | An account-level label. New accounts get `account.defaultRole` (default `user`). This is not admin status — see [fw_admin](/api/fw-admin). |
+| `characterSlots` | How many characters this account may create. New accounts get `account.defaultCharacterSlots` (default 5); existing accounts keep their stored value. |
+| `warnings` | A stored counter. Nothing in `fw_core` acts on it. |
+| `banned` | Always `false` here — a banned license never finishes joining. |
+| `bannedUntil` | Always `0` here. |
 
-There is no call to change role, warnings, or character slots. `SetBan` changes a ban. Role and warnings are read again the next time that person joins. A ban is read again the next time they try to join. The character slot count is read again the next time a character is created.
+There's no export to change `role`, `warnings`, or `characterSlots` directly — edit the row, and
+the new value takes effect on that account's next connection. `SetBan` is the one export that
+changes ban state; a ban takes effect on the next connection attempt.
 
-A person is turned away while joining when the database is down, the server is still starting, RedM did not send a license, the license is banned, or that same license is already in the server.
+A connection attempt is refused when the database is unreachable, the player table isn't ready
+yet, RedM didn't supply a license, the license is banned, or that license is already connected.
 
-## Events
+### Events
 
-These stay on the server. They are not sent to the client. Your script hears one only if it is already running. Put the listener at the top of your script. If your script starts later, you missed the event. Ask the matching call instead, where one is listed.
+Server-only — not sent to clients. A resource only receives these if it was already running when
+they fired; a resource that starts later should poll the matching export instead (see
+[Core concepts](/guides/concepts)).
 
-### fw_core:ready
-
-Sent once, when the player list is ready. A script that starts later missed it. Ask `IsReady`.
+#### fw_core:ready
 
 ```lua
---- The player list is ready. version is text such as '1.1.0'. apiVersion is the first number, such as 1.
----@param version string
----@param apiVersion integer
----@return nil
+--- Fired once the player table is ready.
+---@param version string e.g. '1.1.0'
+---@param apiVersion integer e.g. 1
 AddEventHandler('fw_core:ready', function(version, apiVersion)
 end)
 ```
 
-### fw_core:playerLoaded
+A resource that starts after this fires missed it — poll `IsReady()` instead.
 
-Sent when a player has finished joining. `player` is a snapshot of the account. Ask `GetPlayer` again when you need a fresh one.
+#### fw_core:playerLoaded
 
 ```lua
---- player is a snapshot of the account. Ask GetPlayer again when you need a fresh one.
----@param source integer client id for this visit
+--- Fired once a player finishes joining. player is a snapshot — call GetPlayer for a fresh one.
+---@param source integer
 ---@param player table
----@return nil
 AddEventHandler('fw_core:playerLoaded', function(source, player)
     print(player.id)
 end)
 ```
 
-### fw_core:playerDropped
-
-Sent when that player leaves. `player` is a snapshot taken before the account is forgotten.
+#### fw_core:playerDropped
 
 ```lua
---- player is a snapshot taken before the account is forgotten.
----@param source integer client id for this visit
+--- Fired when that player leaves. player is a snapshot taken just before the account is forgotten.
+---@param source integer
 ---@param player table
----@return nil
 AddEventHandler('fw_core:playerDropped', function(source, player)
 end)
 ```
 
-## A value the client can read
+### State bag
 
-`Player(source).state.fwPlayerId` is the account id. This is the only state bag on this resource. On the client:
+`Player(source).state.fwPlayerId` is the account id, readable from the client:
 
 ```lua
 local playerId = LocalPlayer.state.fwPlayerId
@@ -289,53 +291,79 @@ if playerId == nil then
 end
 ```
 
-On the server, the same value is `player.id` from `GetPlayer`. Prefer that call when you are already on the server. The state bag is there so the client can see the account id without asking.
+On the server, prefer `player.id` from `GetPlayer` if you're already there — the state bag exists
+so the client can read the account id without an extra round trip.
 
-## Config
+### Config
 
-The settings are in `resources/[framework]/fw_core/shared/config.lua`, on `FwCoreConfig`. Change a value, then restart `fw_core`. Another script does not set these, and there is no export for them.
+Lives in `resources/[framework]/fw_core/shared/config.lua` on `FwCoreConfig`. Restart `fw_core`
+after changing a value; nothing else writes these, and there's no export for them.
 
-`map.reveal` shows every region when it is `true`. Places the character has never visited are drawn. `false` leaves fog over those places.
+**Map and population**
 
-`map.revealAgainMs` is how long to wait, in milliseconds, after the character is chosen before the fog is set again. The character menu puts the fog back, so this runs a second time. It starts at 4000.
+| Key | Meaning |
+| --- | --- |
+| `map.reveal` | `true` reveals the full minimap immediately, including unvisited areas. `false` keeps fog of war. |
+| `map.revealAgainMs` | Delay (ms) after a character is selected before fog is reapplied — the character menu reveals the map, so this re-hides it. Default `4000`. |
+| `explore.enabled` | When `map.reveal` is `false`, enables per-character saved exploration progress. |
+| `explore.cellSize` | Size of one saved map cell, in meters. |
+| `explore.sampleMs` | How often the client samples the player's position. |
+| `explore.flushMs` | How often newly explored cells are written. |
+| `explore.sampleRing` | How many cells around the player are marked explored per sample. |
 
-When `map.reveal` is `false`, `map.explore` can save what that character has uncovered and put it back on the next login. `explore.enabled` turns that on. `explore.cellSize` is the size of one saved cell, in metres. `explore.sampleMs` is how often the client records where they stand. `explore.flushMs` is how often new cells are written. `explore.sampleRing` is how many cells around the player count as explored on each sample. Progress is stored per character in `fw_map_explored`, not per account.
+Exploration progress is stored per character in `fw_map_explored`, not per account.
 
-`population.density` holds named floats from `0.0` to `1.0`, applied every frame: `ambientAnimals`, `scenarioAnimals`, `ambientHumans`, `scenarioHumans`, `ambientPeds`, `scenarioPeds`, `parkedVehicles`, `randomVehicles`, and `vehicles`. `0.0` means none of that group. The defaults zero humans, peds, and vehicles, and leave animals at `1.0`. Shop clerks and other peds a script creates still appear. Type `fw_population` in F8 to print the values in use.
+| Key | Meaning |
+| --- | --- |
+| `population.density.*` | Named floats `0.0`–`1.0`, applied every frame: `ambientAnimals`, `scenarioAnimals`, `ambientHumans`, `scenarioHumans`, `ambientPeds`, `scenarioPeds`, `parkedVehicles`, `randomVehicles`, `vehicles`. Defaults zero humans/peds/vehicles and leave animals at `1.0`. Script-spawned peds (shop clerks, etc.) are unaffected. |
 
-`account.defaultCharacterSlots` is how many characters a new account may create. It starts at 5. An account that already has a number in the database keeps that number.
+Type `fw_population` in the F8 client console to print the values currently in effect.
 
-`account.defaultRole` is the label stored on a new account. It starts at `user`. It does not grant staff. Staff is [fw_admin](/api/fw-admin).
+**Account defaults**
 
-`ban.permanent` is the sentence for a ban that does not expire. `ban.until` is the sentence for a ban that ends, and `%s` in that sentence is the time. `ban.dateFormat` is the pattern for that time. The clock is UTC. The pattern starts at `%Y-%m-%d %H:%M`.
+| Key | Meaning |
+| --- | --- |
+| `account.defaultCharacterSlots` | Character limit for a new account. Default `5`. An existing account keeps its stored value. |
+| `account.defaultRole` | Role stored on a new account. Default `user`. Doesn't grant staff access — see [fw_admin](/api/fw-admin). |
 
-`join` holds the sentences a person sees while connecting.
+**Ban and join messaging**
 
-- `checking` is the line shown while the account is read.
-- `starting` is shown when the player list is still coming up.
-- `database` is shown when the database cannot be used.
-- `noLicense` is shown when RedM did not send a Rockstar license.
-- `alreadyHere` is shown when that same license is already in the server.
-- `failed` is shown when the account could not be loaded.
-- `unknownName` is stored when the name they joined with is empty.
+| Key | Meaning |
+| --- | --- |
+| `ban.permanent` | Message shown for a ban with no expiry. |
+| `ban.until` | Message shown for a ban that expires; `%s` is replaced with the formatted time. |
+| `ban.dateFormat` | `strftime`-style pattern for that time. Clock is UTC. Default `%Y-%m-%d %H:%M`. |
+| `join.checking` | Shown while the account is being read. |
+| `join.starting` | Shown while the player table is still coming up. |
+| `join.database` | Shown when the database is unreachable. |
+| `join.noLicense` | Shown when RedM didn't send a Rockstar license. |
+| `join.alreadyHere` | Shown when that license is already connected. |
+| `join.failed` | Shown when the account couldn't be loaded. |
+| `join.unknownName` | Stored when the name they joined with is blank. |
 
-A blank join or ban sentence warns once in the server window, and the player sees that the message could not be read. A bad time pattern puts the unix time in the ban sentence. A bad slot count stays at 5, a bad role stays at `user`, and a bad map delay stays at 4000. A bad `population.npcs` or `population.animals` value warns once and leaves that group alone. Debug lines stay on the `fw_core_debug` convar. Set that in the server window. It does not live in this file.
+A blank join or ban message logs a one-time console warning and falls back to a generic
+"message unavailable" line for the player. An unparsable date pattern falls back to printing the
+raw unix time. An invalid `characterSlots` falls back to `5`, an invalid `role` to `user`, an
+invalid map delay to `4000`. An invalid `population.density` value logs a one-time warning and
+leaves that entry unchanged. Debug logging is controlled by the `fw_core_debug` convar (set it in
+the server console — it isn't part of this config file).
 
-## Server window
+### Server console
 
-Type `fw_health` in the server window. It writes INFO lines for whether `fw_core` is ready, the version, how many players are connected, and which scripts registered. Nothing happens if a player types it in chat.
+`fw_health`, typed directly in the server console, prints INFO lines for `fw_core`'s readiness,
+version, connected player count, and which resources have successfully called
+`RegisterResource`. It does nothing if a player types it in chat.
 
-A line about one player is also written to that player's console, the F8 window. A refusal is a warning. A failure is an error. A result, such as an account connecting, is info. Debug lines stay off until you set `fw_core_debug` to `true`.
+A log line about a specific player is also mirrored to that player's F8 client console. Refusals
+log as warnings, failures as errors, normal results (e.g. an account connecting) as info. Debug
+lines are suppressed unless `fw_core_debug` is set to `true`.
 
-### fw_core:log
-
-Sent to one client. It copies one server line into that player's console. You do not send this, and you do not need to listen for it.
+#### fw_core:log
 
 ```lua
---- Copies one server line into this player's console.
+--- Mirrors one server log line into a specific player's F8 console. Internal — you don't send this.
 ---@param message string
----@param level string error, warn, or info
----@return nil
+---@param level string "error" | "warn" | "info"
 RegisterNetEvent('fw_core:log', function(message, level)
 end)
 ```

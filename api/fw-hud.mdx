@@ -1,35 +1,75 @@
 ---
 title: "fw_hud"
-description: "Custom cores HUD, metabolism, needs, food use effects, and vitals API."
+description: "The custom cores HUD: health, stamina, hunger, thirst, temperature, and the metabolism system behind them."
 ---
 
-Runs on the client for the rings and metabolism, and on the server for layout, needs, and food use. This is the custom HUD. It replaces the game's native cores while a character is selected. Health, stamina, hunger, thirst, temperature, and horse cores are drawn.
+## Overview
 
-The HUD stays hidden until the spawn loading card is gone (`fw_loading:IsCoverActive` is no), the ped is drawn, and outer health has stopped climbing (creator HoldVitals). That way the rings appear after the player can see the world, at their real values instead of filling on screen.
+`fw_hud` replaces RedM's native cores with a custom HUD while a character is selected, drawing health,
+stamina, hunger, thirst, temperature, and (while mounted) horse cores. It depends on `fw_core` for its
+check-in and on `fw_characters` for the hunger/thirst/stress values it persists, and it reads item
+definitions from `fw_inventory` to register food and medical "use" effects. `fw_admin`'s heal and
+revive tools call into its `FillVitals` export so the custom rings stay in sync with admin actions.
 
-Metabolism drains hunger and thirst over time, chips the stamina core when the outer bar empties, starves outer health at 0 needs, and registers Use for every [fw_items](/api/fw-inventory#tables) row that has `detail.use`. Create those effects in [fw_admin](/api/fw-admin) Items (When used). Stress and temperature run when their config blocks are enabled.
+## Usage
 
-While a character is selected it also blocks the stock reveal-HUD path (Alt / the same control Tab often trips) and keeps the top cash widget faded out. Turn those off with `FWConfig.suppressNativeRevealHud` and `FWConfig.hideNativeCash` in `shared/config.lua` if you need the base game chrome back.
+While a character is active, the custom rings sit on screen in place of the game's native cores.
+Hunger and thirst drain slowly while walking, running, or riding; eating or drinking from the satchel
+refills them. If either reaches zero, health starts draining until the player eats or drinks again.
 
-The minimap stays hidden by default. Press Alt to show it for `FWConfig.minimap.peekMs` (5000 ms). Set `FWConfig.minimap.hidden` to `false` to leave the minimap on all the time.
+Temperature follows the weather, worn clothing, and whether the player is in water. The temperature
+icon shows the current reading. Cold weather drains hunger faster; heat drains thirst faster. Extreme
+cold or heat chips away at health until the player finds shelter, changes clothes, or uses something
+that warms or cools them.
 
-`source` is the client id of the player who triggered the event. `nil` means there is no value.
+Stamina works the same way the base game's does, but through the custom rings: sprinting drains the
+outer stamina ring, and once that empties, the inner stamina core drops. Standing still refills the
+outer ring; the inner core only recovers by resting well-fed, or by using food, drink, or tonics that
+restore it.
 
-Close the satchel, the shop, and the admin screen before you open the settings panel. The HUD page takes mouse focus while that panel is open.
+The minimap stays hidden by default. Pressing Alt shows it briefly (`FWConfig.minimap.peekMs`, default
+5000 ms) before it hides again; set `FWConfig.minimap.hidden = false` to leave it on permanently.
 
-Heal and revive in [fw_admin](/api/fw-admin) call `FillVitals` on this resource when it is started. Prefer these exports from your own scripts too, so the rings and the game ped stay in sync.
+Two commands are available:
 
-## Server exports
+| Command | Effect |
+| --- | --- |
+| `/hud` | Hides or shows the custom HUD. |
+| `/hudsettings` | Opens the layout editor (see below). Typing it again, or pressing Cancel, closes without saving. |
 
-### IsReady
+The layout editor (`/hudsettings`) has a **General** tab for settings that apply to every core at
+once — scale, opacity, grid snap, shape (circle, square, or hexagon), the default ring color, and
+whether changing voice range draws a ground ring. Every other tab configures one element: visibility,
+size, splitting the outer ring into segments, showing the numeric value, and that element's ring
+color. The artwork inside each ring is fixed game art and isn't recolored. The clock tab can hide the
+clock and change its text color; the voice tab can move or hide the voice icon and show distance in
+metres next to it.
 
-Runs on the server. Yes after the settings table exists and the resource has checked in with [fw_core](/api/fw-core).
+Reset restores the default layout in the editor. Cancel closes without saving. Save persists the
+layout to the player's account, so it's still there next time they log in. Close the satchel, shop,
+and admin screen before opening the settings panel — it takes mouse focus while open.
+
+The HUD stays hidden until the spawn loading cover is gone (`fw_loading:IsCoverActive()` returns
+`false`), the ped is rendered, and outer health has stopped climbing from its initial fill — so the
+rings appear once the player can actually see the world, already at their real values, instead of
+visibly filling in.
+
+## Developer Guide
+
+See [Core concepts](/guides/concepts) for `source`, `nil` returns, and the `fw_core` check-in pattern
+used throughout this reference.
+
+### Server exports
+
+#### IsReady
 
 ```lua
---- True when a layout can be loaded or saved.
+--- True once a layout can be loaded or saved.
 ---@return boolean
 exports.fw_hud:IsReady()
 ```
+
+Becomes `true` once the settings table exists and this resource has checked in with `fw_core`.
 
 ```lua
 while not exports.fw_hud:IsReady() do
@@ -37,12 +77,10 @@ while not exports.fw_hud:IsReady() do
 end
 ```
 
-### FillVitals
-
-Runs on the server. Tells that player's client to fill health, stamina, hunger, and thirst, and clear stress. The second argument is kept for older callers and is ignored.
+#### FillVitals
 
 ```lua
---- Fills health, stamina, hunger, and thirst. Clears stress.
+--- Fills health, stamina, hunger, and thirst, and clears stress.
 ---@param source integer
 ---@param includeStamina boolean|nil kept for older callers; ignored
 ---@return boolean ok
@@ -57,12 +95,10 @@ if not ok then
 end
 ```
 
-### SetHealthOuter / SetStaminaOuter
-
-Runs on the server. Sets that player's outer bar to a 0–100 percent of max.
+#### SetHealthOuter / SetStaminaOuter
 
 ```lua
---- Outer health as a percent of max.
+--- Sets outer health as a percent of max.
 ---@param source integer
 ---@param pct number
 ---@return boolean ok
@@ -71,7 +107,7 @@ exports.fw_hud:SetHealthOuter(source, pct)
 ```
 
 ```lua
---- Outer stamina as a percent of max.
+--- Sets outer stamina as a percent of max.
 ---@param source integer
 ---@param pct number
 ---@return boolean ok
@@ -84,12 +120,10 @@ exports.fw_hud:SetHealthOuter(source, 75)
 exports.fw_hud:SetStaminaOuter(source, 50)
 ```
 
-### SetHealthCore / SetStaminaCore
-
-Runs on the server. Sets that player's inner core to 0–100.
+#### SetHealthCore / SetStaminaCore
 
 ```lua
---- Health core 0-100.
+--- Sets the inner health core (0-100).
 ---@param source integer
 ---@param value number
 ---@return boolean ok
@@ -98,7 +132,7 @@ exports.fw_hud:SetHealthCore(source, value)
 ```
 
 ```lua
---- Stamina core 0-100.
+--- Sets the inner stamina core (0-100).
 ---@param source integer
 ---@param value number
 ---@return boolean ok
@@ -111,12 +145,10 @@ exports.fw_hud:SetHealthCore(source, 100)
 exports.fw_hud:SetStaminaCore(source, 80)
 ```
 
-### SetNeed / AddNeed
-
-Runs on the server. Changes hunger, thirst, or stress on that client's metabolism. `SetNeed` writes an absolute 0–100 value. `AddNeed` adds a delta (negative drains).
+#### SetNeed / AddNeed
 
 ```lua
---- Sets one need for a connected player.
+--- Sets one need to an absolute 0-100 value.
 ---@param source integer
 ---@param name string 'hunger' | 'thirst' | 'stress'
 ---@param value number
@@ -126,7 +158,7 @@ exports.fw_hud:SetNeed(source, name, value)
 ```
 
 ```lua
---- Changes one need for a connected player by a delta.
+--- Changes one need by a delta (negative drains it).
 ---@param source integer
 ---@param name string 'hunger' | 'thirst' | 'stress'
 ---@param amount number
@@ -139,9 +171,7 @@ exports.fw_hud:SetNeed(source, 'hunger', 100)
 exports.fw_hud:AddNeed(source, 'thirst', -10)
 ```
 
-### Show / Hide
-
-Runs on the server. Forces that client's custom HUD on or off. Hide wins over the normal character-selected show. Clear it with Show when you are done.
+#### Show / Hide
 
 ```lua
 --- Clears a forced hide so the HUD can show again.
@@ -152,12 +182,14 @@ exports.fw_hud:Show(source)
 ```
 
 ```lua
---- Hides the custom HUD for that player.
+--- Force-hides the custom HUD for that player.
 ---@param source integer
 ---@return boolean ok
 ---@return string|nil err
 exports.fw_hud:Hide(source)
 ```
+
+`Hide` overrides the normal character-selected display. Clear it with `Show` once you're done.
 
 ```lua
 exports.fw_hud:Hide(source)
@@ -165,42 +197,34 @@ exports.fw_hud:Hide(source)
 exports.fw_hud:Show(source)
 ```
 
-## Client exports
+### Client exports
 
-These run on the client for the local ped. Use them from another client script (admin self-heal, medical, missions). Prefer the server exports when you are acting on another player from the server.
+These act on the local player's own ped. Call them from another client script (admin self-heal,
+medical items, missions). Prefer the server exports when acting on another player from the server.
 
-### Visibility
+#### Visibility
 
 ```lua
 --- Clears a forced hide.
----@return nil
 exports.fw_hud:Show()
-```
 
-```lua
---- Forces the HUD off until Show.
----@return nil
+--- Force-hides the HUD until Show is called.
 exports.fw_hud:Hide()
-```
 
-```lua
---- True when a character is active and the HUD is not force-hidden.
+--- True when a character is active and the HUD isn't force-hidden.
 ---@return boolean
 exports.fw_hud:IsVisible()
-```
 
-```lua
---- True after spawn settle, while a character is selected.
+--- True once the spawn transition has settled and a character is selected.
 ---@return boolean
 exports.fw_hud:IsCharacterActive()
 ```
 
-### FillVitals
+#### FillVitals
 
 ```lua
---- Fills health, stamina, hunger, and thirst. Clears stress.
+--- Fills health, stamina, hunger, and thirst, and clears stress.
 ---@param includeStamina boolean|nil kept for older callers; ignored
----@return nil
 exports.fw_hud:FillVitals(includeStamina)
 ```
 
@@ -208,9 +232,9 @@ exports.fw_hud:FillVitals(includeStamina)
 exports.fw_hud:FillVitals()
 ```
 
-### Outer and core (set / add / get)
+#### Outer and core: set / add / get
 
-Outer values are 0–100 percent of max. Core values are 0–100.
+Outer values are a 0–100 percent of max; core values are 0–100.
 
 ```lua
 exports.fw_hud:SetHealthOuter(pct)
@@ -236,13 +260,12 @@ if health < 40 then
 end
 ```
 
-### Needs
+#### Needs
 
 ```lua
 --- Adds a delta to hunger, thirst, or stress.
 ---@param name string
 ---@param amount number
----@return nil
 exports.fw_hud:AddNeed(name, amount)
 ```
 
@@ -250,12 +273,11 @@ exports.fw_hud:AddNeed(name, amount)
 --- Sets hunger, thirst, or stress to an absolute 0-100 value.
 ---@param name string
 ---@param value number
----@return nil
 exports.fw_hud:SetNeed(name, value)
 ```
 
 ```lua
---- Current need value, or nil when the name is unknown.
+--- Returns the current value for that need, or nil when the name is unknown.
 ---@param name string
 ---@return number|nil
 exports.fw_hud:GetNeed(name)
@@ -266,9 +288,10 @@ exports.fw_hud:SetNeed('hunger', 100)
 local thirst = exports.fw_hud:GetNeed('thirst')
 ```
 
-### Horse (read)
+#### Horse (read-only)
 
-The game owns horse drain. These return the last snapshot the HUD drew, or `nil` when the player is not on a horse.
+The game itself owns horse stamina/health drain. These return the last snapshot the HUD drew, or
+`nil` when the player isn't mounted.
 
 ```lua
 exports.fw_hud:GetHorseHealthOuter()
@@ -277,10 +300,10 @@ exports.fw_hud:GetHorseStaminaOuter()
 exports.fw_hud:GetHorseStaminaCore()
 ```
 
-### Exhaustion and temperature
+#### Exhaustion and temperature
 
 ```lua
---- True while outer stamina emptied and the stamina core was chipped.
+--- True while outer stamina has emptied and the stamina core is being chipped.
 ---@return boolean
 exports.fw_hud:IsExhausted()
 ```
@@ -289,70 +312,85 @@ exports.fw_hud:IsExhausted()
 --- Adds a temporary temperature offset for a number of seconds.
 ---@param amount number
 ---@param seconds number
----@return nil
 exports.fw_hud:AddTemperatureModifier(amount, seconds)
 ```
 
 ```lua
---- Felt temperature in Celsius (before unit display).
+--- Returns felt temperature in Celsius, before unit conversion for display.
 ---@return number
 exports.fw_hud:GetTemperature()
 ```
 
-The temperature icon uses `FWConfig.temperature`. Set `enabled` to `false` to hide the icon and stop cold / heat damage. `unit` is `C` or `F` for the number under the icon. `min`, `max`, and `comfort` stay in Celsius. The game native returns a float in the player's own temperature setting; `fw_hud` converts that to Celsius for the thresholds, then to `unit` for the label.
+The temperature icon is governed by `FWConfig.temperature`. Set `enabled = false` to hide the icon and
+disable cold/heat damage entirely. `unit` (`'C'` or `'F'`) controls the displayed unit; `min`, `max`,
+and `comfort` stay in Celsius regardless. The underlying game native returns a float in the player's
+own temperature setting — `fw_hud` converts that to Celsius for threshold checks, then to `unit` for
+display.
 
-Worn clothes add a Celsius offset from `FWConfig.temperature.clothing`. Below the middle of the comfort band it uses each piece's `cold` value (warmth). Above that middle it uses `hot` (heat load; a negative value cools). Taking a shirt off through the clothing wheel removes that category from the ped, so the offset drops on the next temperature tick. The client also refreshes on `murphy_clothes:OnClothingChanged`.
+Worn clothing adds a Celsius offset from `FWConfig.temperature.clothing`: below the middle of the
+comfort band, each piece's `cold` value (warmth) applies; above it, `hot` applies (heat load — a
+negative value cools). Removing a piece through the clothing wheel drops its offset on the next
+temperature tick; the client also refreshes on `murphy_clothes:OnClothingChanged`.
 
-Type `hudtemptest` in F8 to print ambient Celsius, the clothing band, the offset, the felt value, and which configured pieces the ped is wearing.
+Type `hudtemptest` in F8 to print ambient Celsius, the clothing band, the computed offset, the felt
+value, and which configured pieces the ped is currently wearing.
 
 ## State bags
 
 While a character is selected, the client writes these on `LocalPlayer.state` (replicated):
 
-| Key | Meaning |
+| Key | Range |
 | --- | --- |
 | `hunger` | 0–100 |
 | `thirst` | 0–100 |
 | `stress` | 0–100 |
 
-Read them from another resource if you only need the number. Change them through `SetNeed` / `AddNeed` so the HUD and the save path stay consistent.
+Read these from another resource if you only need the number. Change them through `SetNeed` /
+`AddNeed` instead of writing them directly, so the HUD and the save path stay consistent.
 
 ## Commands
 
-These run on the client for the player who typed them. They do nothing until a character is selected.
+Both run on the client, for the player who typed them, and do nothing until a character is selected.
 
-| Command | What it does |
+| Command | Effect |
 | --- | --- |
 | `/hud` | Hides or shows the custom HUD. |
-| `/hudsettings` | Opens the layout editor. Type it again, or press Cancel, to close without saving. |
+| `/hudsettings` | Opens the layout editor. |
 
-The words are `FWConfig.commands` in `shared/config.lua`.
+Command names come from `FWConfig.commands` in `shared/config.lua`.
 
 ## Events
 
 ### fw_hud:requestLayout
 
-Networked. The client asks the server for this account's saved layout after a character is selected. You do not call this from another resource.
+Networked. The client asks the server for this account's saved layout once a character is selected.
+Not something another resource calls directly.
 
 ### fw_hud:layout
 
-Networked. Sent to one client. The argument is the layout table to draw. When there is no saved row, or the layout version changed, the server sends the default from config.
+Networked, sent to one client. The argument is the layout table to draw. When there's no saved row, or
+the layout version has changed, the server sends the default layout from config instead.
 
 ### fw_hud:saveLayout
 
-Networked. The client sends the layout table from the editor. The server stores it on `fw_players.id`. Oversized or empty tables are refused. Saves are rate limited.
+Networked. The client sends the edited layout table. The server stores it against `fw_players.id`.
+Oversized or empty tables are refused, and saves are rate-limited.
 
 ### fw_hud:resetLayout
 
-Networked. The client asks the server to delete this account's saved layout. The editor then shows the default layout again. Save is still required if the player wants that default written back later.
+Networked. The client asks the server to delete this account's saved layout. The editor then shows
+the default layout again — a save is still required afterward if the player wants that default
+persisted.
 
 ### fw_hud:fillVitals / setHealthOuter / setStaminaOuter / setHealthCore / setStaminaCore / setNeed / addNeed / setForcedOff
 
-Networked. Sent to one client by the matching server export. Prefer the export from your script; these names are the wire underneath.
+Networked, sent to one client by the matching server export. Prefer calling the export from your
+script — these are the wire events underneath it.
 
 ### fw_hud:staminaExhausted
 
-Local client event. Fires when outer stamina hits empty and the stamina core is chipped. The argument is the new core value.
+Local client event. Fires when outer stamina hits empty and the stamina core gets chipped. The
+argument is the new core value.
 
 ```lua
 AddEventHandler('fw_hud:staminaExhausted', function(coreValue)
@@ -361,32 +399,61 @@ end)
 
 ### Food and medical use flow
 
-Networked. On start, and again when [fw_inventory](/api/fw-inventory) fires `fw_inventory:definitionsChanged`, the server clears its old Use callbacks and registers every item that has `detail.use`. Use from the satchel starts `fw_hud:useItem` on the client with the effect table for the anim. When the progress finishes, the client sends `fw_hud:finishItem`. The server removes the item (unless `keep`), then sends `fw_hud:applyItem` with the **server** effect table so the client applies `needs`, `heal`, `gold`, `temp`, and `screenFx`. Cancel with `fw_hud:cancelItem`. The client must not invent hunger or heal amounts.
+Networked. On start, and again whenever [fw_inventory](/api/fw-inventory) fires
+`fw_inventory:definitionsChanged`, the server clears its registered "use" callbacks and re-registers
+every item that has `detail.use` set. Using an item from the satchel starts `fw_hud:useItem` on the
+client with the effect table driving the animation. When the progress bar finishes, the client sends
+`fw_hud:finishItem`; the server removes the item (unless `keep` is set) and sends
+`fw_hud:applyItem` with the **server-side** effect table, so the client applies `needs`, `heal`,
+`gold`, `temp`, and `screenFx` from a value it never invented itself. `fw_hud:cancelItem` cancels the
+flow.
 
 ## Layout
 
 A layout has `scale`, `opacity`, `grid`, `shape`, `ring`, `voiceRangeRing`, `version`, and `elements`.
 
-`shape` is global: `circle`, `square`, or `hexagon`. Top-level `ring` is the default SVG ring color. `voiceRangeRing` is yes when changing [pma-voice](https://github.com/AvarianKnight/pma-voice) proximity should draw a ground ring for a short time. Each core element can override `ring`, and also has `thickness`, `segments` (0 = solid ring, 2–20 = pie pieces), `showValue`, `visible`, `x`, `y`, and `size`. Outer meters are SVG rings. Inner fill uses the PNG state art under `img/` and is not recolored. Logo, clock, and voice are optional. Clock uses `color` / `icon` for text and the clock glyph. Voice swaps `img/voice*.png` from `FWConfig.voice` by proximity index, talking, and radio. Modes come from pma-voice: Whisper, Normal, Shouting, and Ride (~15m). `showDistance` on the voice element shows the metres next to the icon. When `voiceRangeRing` is on, changing proximity draws a flat disc on the ground at that range for a few seconds.
+`shape` is global: `circle`, `square`, or `hexagon`. The top-level `ring` is the default SVG ring
+color. `voiceRangeRing`, when `true`, draws a ground ring briefly whenever voice proximity (from
+[pma-voice](https://github.com/AvarianKnight/pma-voice)) changes. Each core element can override
+`ring`, and also has `thickness`, `segments` (`0` = solid ring, `2`–`20` = pie segments), `showValue`,
+`visible`, `x`, `y`, and `size`. Outer meters render as SVG rings; the inner fill uses PNG state art
+under `img/` and isn't recolored. Logo, clock, and voice elements are optional. The clock element uses
+`color` / `icon` for its text and glyph. The voice element swaps `img/voice*.png` (from
+`FWConfig.voice`) by proximity index, talking state, and radio state — modes come from pma-voice:
+Whisper, Normal, Shouting, and Ride (roughly 15 m). `showDistance` on the voice element shows the
+distance in metres next to the icon.
 
-The `/hudsettings` editor opens on a **General** tab for the global fields. Every other tab is one element. `FwHudLayout.mergeDefaults` fills missing fields from `FWConfig.defaultLayout` before the page draws.
+`/hudsettings` opens on a **General** tab for the global fields; every other tab configures one
+element. `FwHudLayout.mergeDefaults` fills in any missing fields from `FWConfig.defaultLayout` before
+the page renders. Bump `FWConfig.layoutVersion` in `shared/config.lua` whenever you change the default
+layout and want every account to reset to it.
 
-Raise `FWConfig.layoutVersion` in `shared/config.lua` when you change the default layout and want every account to start over.
-
-`FWConfig.spawnReady` controls how long the client waits after character select before showing rings (`sampleMs`, `stableSamples`, `timeoutMs`, `afterCoverMs`). The wait also blocks while [fw_loading](/api/fw-loading#iscoveractive) still has the spawn cover up.
+`FWConfig.spawnReady` controls how long the client waits after character select before drawing rings
+(`sampleMs`, `stableSamples`, `timeoutMs`, `afterCoverMs`). That wait also blocks while
+[fw_loading](/api/fw-loading)'s spawn cover is still up.
 
 ## Metabolism config
 
-`FWConfig.cores`, `hunger`, `thirst`, `starving`, `death`, `horse`, `stress`, `temperature`, `voice`, `smoking`, and `notifications` live in `shared/config.lua`. Use effects live on the item row as `detail.use` (edit in `/admin` → Items → When used). Animations are `FwHudAnimations` in `shared/animations.lua`; `detail.use.anim` is a key in that table.
+`FWConfig.cores`, `hunger`, `thirst`, `starving`, `death`, `horse`, `stress`, `temperature`, `voice`,
+`smoking`, and `notifications` all live in `shared/config.lua`. Use effects live on each item row as
+`detail.use` — edit these in `/admin` → Items → "When used" (see [fw_admin](/api/fw-admin#usage)).
+Animations are defined in `FwHudAnimations` in `shared/animations.lua`; `detail.use.anim` is a key
+into that table.
 
-Voice needs `pma-voice` started. The client listens for `pma-voice:setTalkingMode` and `pma-voice:radioActive`, and reads `LocalPlayer.state.proximity`. Without that resource the voice icon stays off.
+Voice needs `pma-voice` running — the client listens for `pma-voice:setTalkingMode` and
+`pma-voice:radioActive`, and reads `LocalPlayer.state.proximity`. Without that resource started, the
+voice icon stays off.
 
-A seed list with `detail.use` filled in is `sql/consumable_items.sql`. Run it, then `fw_items_reload`. Items without `detail.use` are not registered by `fw_hud`.
+A seed list with `detail.use` already filled in lives in `sql/consumable_items.sql`. Run it, then run
+`fw_items_reload`. Items without `detail.use` aren't registered by `fw_hud` at all.
 
 ## Tables
 
-Do not write these from your script. The commands and the editor are the calls.
+Don't write these from your own script — the commands and the editor are the intended entry points.
 
-`fw_hud_settings` is one row per account. `player_id` is `fw_players.id`. `layout` is the JSON layout.
+`fw_hud_settings` holds one row per account. `player_id` references `fw_players.id`; `layout` is the
+JSON layout blob.
 
-Hunger, thirst, and stress live on the [character row](/api/database#fw_characters). `fw_hud` reads them from [fw_characters](/api/fw-characters) and saves them with `SaveState`. Do not write those columns from your script.
+Hunger, thirst, and stress live on the character row (see [fw_characters](/api/fw-characters) and the
+[database reference](/api/database)). `fw_hud` reads them through `fw_characters` and saves them
+through its `SaveState` export — don't write those columns directly.

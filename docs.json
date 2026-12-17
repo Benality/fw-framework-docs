@@ -2,7 +2,7 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "linden",
   "name": "Project Territory",
-  "description": "Player guide, API reference, and development guides for the Project Territory framework.",
+  "description": "What each resource in the Project Territory framework does, how it's used, and how to code with it.",
   "colors": {
     "primary": "#d1b287",
     "light": "#e5cda0",
@@ -36,25 +36,7 @@
         ]
       },
       {
-        "tab": "Player Guide",
-        "groups": [
-          {
-            "group": "Playing",
-            "pages": [
-              "player/index",
-              "player/satchel",
-              "player/trade",
-              "player/money",
-              "player/shops",
-              "player/weapons",
-              "player/characters",
-              "player/hud"
-            ]
-          }
-        ]
-      },
-      {
-        "tab": "API Reference",
+        "tab": "Resources",
         "groups": [
           {
             "group": "Start",
@@ -117,6 +99,7 @@
           {
             "group": "Start",
             "pages": [
+              "guides/concepts",
               "guides/first-resource",
               "guides/crafting",
               "guides/faq"
@@ -198,6 +181,15 @@
     { "source": "/fw-trade", "destination": "/api/fw-trade" },
     { "source": "/vorp-lib", "destination": "/api/vorp-lib" },
     { "source": "/database", "destination": "/api/database" },
-    { "source": "/tutorial-crafting", "destination": "/guides/crafting" }
+    { "source": "/tutorial-crafting", "destination": "/guides/crafting" },
+    { "source": "/player", "destination": "/api" },
+    { "source": "/player/index", "destination": "/api/fw-guide" },
+    { "source": "/player/satchel", "destination": "/api/fw-satchel" },
+    { "source": "/player/trade", "destination": "/api/fw-trade" },
+    { "source": "/player/money", "destination": "/api/fw-money" },
+    { "source": "/player/shops", "destination": "/api/fw-stores" },
+    { "source": "/player/weapons", "destination": "/api/fw-weapons" },
+    { "source": "/player/characters", "destination": "/api/fw-characters" },
+    { "source": "/player/hud", "destination": "/api/fw-hud" }
   ]
 }

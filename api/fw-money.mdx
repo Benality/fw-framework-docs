@@ -1,29 +1,82 @@
 ---
 title: "fw_money"
-description: "Runs on the server. Read how many dollars a player is carrying, give them dollars, or take dollars away."
+description: "Server-side cash balance for the active character, backed by the dollar piles that actually sit in the satchel."
 ---
 
-Runs on the server. Read how many dollars a player is carrying, give them dollars, or take dollars away.
+## Overview
 
-The dollars are a real stack in the satchel. The number you spend is the balance stored for that character. `GetCash` is that balance. It counts every dollar pile in the satchel, and every dollar pile inside a pouch that is still in the satchel. Putting dollars into a pouch you are carrying does not change `GetCash`.
+`fw_money` owns the spendable cash balance for the character a player is currently using. That
+balance isn't a separate ledger — it's a live count of the dollar piles sitting loose in the
+satchel, plus any dollar piles inside a pouch the player is still carrying. `fw_money` depends on
+[fw_core](/api/fw-core) for the check-in and on [fw_characters](/api/fw-characters) for the
+character record the balance is keyed to. [fw_inventory](/api/fw-inventory) treats `cash` as an
+ordinary item with `category = 'currency'`, so `AddItem`/`RemoveItem` calls on `cash` and
+`fw_money`'s own exports stay in sync. Shops, missions, and admin tools call into `fw_money` (or
+the inventory item calls) to move dollars; a future banking resource would sit on top of this,
+turning these piles into a separate stored balance.
 
-A bag on the ground keeps its own balance. A chest does too. Those dollars are not part of `GetCash` until someone takes them out.
+## Usage
 
-The first time a character is played, and they have no cash balance yet, the server puts `startingCash` dollars in the satchel. That number is in `fw_money` `server/config.lua`. The default is 5. The client does not choose it. A character who already has a balance, including zero, is left as they are.
+Dollars are a real, physical stack in the satchel — not an abstract number tacked onto the
+character sheet. One pile holds at most 500 dollars; a larger amount is just several piles side by
+side. `AddCash` fills an existing pile up to 500 before starting a new one, so 1,200 dollars ends
+up as two piles of 500 and one of 200.
 
-One pile holds at most 500 dollars. A larger amount is several piles. `AddCash` fills a pile up to 500, then starts another pile. Each new pile needs an empty cell. 1,200 dollars is two piles of 500 and one of 200.
+A new character gets a starting balance the first time they're played: `startingCash` dollars (5
+by default, set in `fw_money`'s `server/config.lua`) are placed in the satchel. A character that
+already has a balance — including a balance of exactly zero — is left untouched; the starting grant
+only fires once, the first time no balance row exists at all.
 
-`source` is the client id of the player who triggered the event. It changes every time they join. An amount is a whole number of dollars. `nil` means the export did not do it, and the second value is the reason.
+From the player's side, dollars behave like any other stackable item with a few extra rules:
 
-A bank is a later script. It will take these piles and keep a balance of its own.
+- **Splitting and combining.** Right-click a pile for "Split in half" or "Split amount" (the latter
+  opens a slider). A split needs an empty cell for the new pile. Dragging one pile onto another of
+  the same currency combines them.
+- **Carrying in a pouch.** Dollars dragged into a pouch the player is still carrying — one whose
+  category list includes `currency`, such as a money bag — still count toward `GetCash`. A herb
+  pouch, which doesn't accept the `currency` category, refuses them.
+- **Giving and trading.** Splitting off a pile and handing it to another player, or putting it on a
+  [trade](/api/fw-trade) offer, works the same as any other item.
+- **Dropping.** You can't drop a bare dollar pile — Drop is refused on the dollars themselves. To
+  set cash on the ground, put it in a money bag (or similar container item) first, then drop the
+  bag. The dollars travel with the bag and come back into `GetCash` once someone picks it up and
+  the bag is opened.
+- **Discarding.** Discard is refused on dollars directly, and also refused on any bag that still
+  holds dollars (`Empty the bag first.`). Take the dollars out, or drop the bag instead of
+  discarding it.
+- **Storage.** A pouch left on the ground, or a chest, keeps its own balance. Those dollars are not
+  part of anyone's `GetCash` until they're taken back out.
+- **Shops.** At a shop counter, dragging a dollar pile onto "Offer" stages it as payment. "Settle"
+  spends the price and returns the remainder to the bag; dragging the pile back off "Offer" (or
+  closing the counter) returns it untouched.
 
-Ask `IsReady` first. The server can say `fw_money` has started a moment before the tables are ready. Keep asking for about two minutes.
+See [Core concepts](/guides/concepts) for how `source`, `nil` returns, and snapshots work across
+every export below.
 
-## Exports
+## Developer Guide
+
+| Export | Side | Summary |
+| --- | --- | --- |
+| `IsReady()` | Server | True once the currency tables exist. |
+| `GetCash(source)` | Server | Spendable dollar balance for the active character. |
+| `AddCash(source, amount, cause)` | Server | Adds dollars to the satchel and the balance. |
+| `RemoveCash(source, amount, cause)` | Server | Takes dollars out of the satchel and the balance. |
+| `GetCurrency(source, name)` | Server | `GetCash` for any named currency. |
+| `AddCurrency(source, name, amount)` | Server | `AddCash` for any named currency. |
+| `RemoveCurrency(source, name, amount)` | Server | `RemoveCash` for any named currency. |
+| `ReadCharacter(characterId, name)` | Server | Raw character balance, no row created. |
+| `EnsureCharacter(characterId, name)` | Server | Character balance, creating a zero row if needed. |
+| `SetCharacter(characterId, name, amount)` | Server | Overwrites a character balance. |
+| `GetStorage(storageId, name)` | Server | Balance held by a storage (chest/pouch). |
+| `ReadStorage(storageId, name)` | Server | Storage balance, plus whether the row exists. |
+| `SetStorage(storageId, name, amount)` | Server | Overwrites a storage balance; zero deletes the row. |
+| `HoldsCurrency(storageId)` | Server | True if a storage still has currency above zero. |
+| `ForgetStorage(storageId)` | Server | Deletes every currency row for a removed storage. |
 
 ### IsReady
 
-Runs on the server. Yes after the currency tables exist.
+`fw_money` can report as started slightly before its currency tables are ready. Poll instead of
+checking once — see the readiness pattern in [Core concepts](/guides/concepts).
 
 ```lua
 --- True when cash can be read and changed.
@@ -31,17 +84,11 @@ Runs on the server. Yes after the currency tables exist.
 exports.fw_money:IsReady()
 ```
 
-```lua
-while not exports.fw_money:IsReady() do
-    Wait(100)
-end
-```
-
 ### GetCash
 
-Runs on the server. The dollars this character can spend. A pouch still in the satchel counts. A bag on the ground, or a chest, does not. The first time you ask, the balance is created at 0.
-
-Nil when no character is selected, or the balance cannot be read.
+Returns the dollars the active character can spend: loose piles plus piles inside a pouch they're
+still carrying. A pouch on the ground or a chest doesn't count. The balance is created at 0 on
+first read.
 
 ```lua
 --- The dollars this character can spend.
@@ -63,11 +110,14 @@ end
 
 ### AddCash
 
-Runs on the server. Adds dollars to the satchel and to the balance. Fills piles up to 500, then starts another pile.
+Adds dollars to the satchel and the balance together, filling piles to 500 before starting a new
+one. Returns `false` with nothing changed if the satchel has no room for the new piles. `amount`
+must be a whole number from 1 to 100000.
 
-False, and nothing changes, when the satchel has no room for the new piles. The amount has to be from 1 to 100000.
-
-The third value is who decided: `player`, `shop`, `mission`, `admin`, or `start`. Leave it out and the cause is `player`. Pass `false` when you are about to report these same dollars yourself, such as a mission payout on [fw_guard](/api/fw-guard). A shop passes `shop`. Starting dollars pass `start`. An admin gift passes `admin`.
+The `cause` parameter records who decided to make the change: `'player'` (the default, when left
+`nil`), `'shop'`, `'mission'`, `'admin'`, or `'start'`. Pass `false` when you're already logging
+this change yourself elsewhere — for example, a mission payout you're reporting to
+[fw_guard](/api/fw-guard) — to avoid a duplicate log row.
 
 ```lua
 --- Adds dollars to the satchel.
@@ -91,11 +141,12 @@ end
 
 ### RemoveCash
 
-Runs on the server. Takes dollars out of the piles and lowers the balance by the same amount. Loose piles in the satchel go first. When those are not enough, it takes piles inside pouches the character is still carrying.
+Takes dollars out of the satchel and lowers the balance by the same amount. Loose piles go first;
+if those aren't enough, piles inside a carried pouch are used next. Returns `false` with nothing
+changed if the combined piles and balance aren't large enough. A bag on the ground or a chest is
+never touched, and dollars set aside for an open trade are skipped (`That item is in a trade.`).
 
-False, and nothing changes, when those piles and the balance are not both large enough. A bag on the ground and a chest are left alone. Dollars set aside in an open trade stay there, and the reason is `That item is in a trade.`
-
-The third value is the same cause as `AddCash`. Pass `false` when these dollars are already part of a fact you write yourself.
+`cause` follows the same convention as `AddCash`.
 
 ```lua
 --- Takes dollars this character can spend. Loose piles go first, then a carried pouch.
@@ -117,9 +168,12 @@ if not paid then
 end
 ```
 
-### GetCurrency
+### GetCurrency / AddCurrency / RemoveCurrency
 
-Runs on the server. The same as `GetCash` for a named currency. `cash` is the one that exists now. A later currency is another item with category `currency` and its own name.
+The same three operations as `GetCash`/`AddCash`/`RemoveCash`, generalized to any currency name.
+`cash` is the only currency that exists today; a future currency is just another item with
+`category = 'currency'` and its own `currency` name (see [fw_inventory](/api/fw-inventory)'s item
+reference). `AddCurrency`/`RemoveCurrency` return `false` if no item uses the given currency name.
 
 ```lua
 --- The spendable balance for one currency. Same rules as `GetCash`.
@@ -130,14 +184,6 @@ Runs on the server. The same as `GetCash` for a named currency. `cash` is the on
 ---@return string|nil err
 exports.fw_money:GetCurrency(source, name)
 ```
-
-```lua
-local dollars, err = exports.fw_money:GetCurrency(source, 'cash')
-```
-
-### AddCurrency
-
-Runs on the server. The same as `AddCash` for a named currency. False when no item uses that currency name.
 
 ```lua
 --- Adds a currency to the satchel.
@@ -151,14 +197,6 @@ exports.fw_money:AddCurrency(source, name, amount)
 ```
 
 ```lua
-local added, err = exports.fw_money:AddCurrency(source, 'cash', 50)
-```
-
-### RemoveCurrency
-
-Runs on the server. The same as `RemoveCash` for a named currency.
-
-```lua
 --- Takes a currency this character can spend. Loose piles go first, then a carried pouch.
 --- False, and nothing changes, when the piles and the balance are not both large enough.
 ---@param source integer
@@ -170,45 +208,45 @@ exports.fw_money:RemoveCurrency(source, name, amount)
 ```
 
 ```lua
-local paid, err = exports.fw_money:RemoveCurrency(source, 'cash', 50)
+local dollars = exports.fw_money:GetCurrency(source, 'cash')
+exports.fw_money:AddCurrency(source, 'cash', 50)
+exports.fw_money:RemoveCurrency(source, 'cash', 50)
 ```
 
-Splitting, giving, and dropping a pile is on the [money](/player/money) page. Dragging dollars into a pouch the character is still carrying leaves `GetCash` the same. Dropping that pouch takes those dollars out of `GetCash`.
+### Reasons
 
-`AddItem` and `RemoveItem` on the item `cash` change the same balance, and they queue `cash.in` or `cash.out` on [fw_guard](/api/fw-guard). `AddCash` and `RemoveCash` already queue that row, so the pile change does not queue a second one. A counter takes the cash pile the player puts on Sell. A charge with no grid, such as the tailor, calls `RemoveCash`.
-
-## Reasons you can get back
-
-| Reason | What it means |
+| Reason | Meaning |
 | --- | --- |
-| `Select a character first.` | That player has no character selected. |
+| `Select a character first.` | The player has no character selected. |
 | `Unknown currency.` | No item is marked with that currency name. |
-| `Invalid amount.` | The amount was not a whole number from 1 to 100000. |
+| `Invalid amount.` | The amount wasn't a whole number from 1 to 100000. |
 | `Not enough room.` | The satchel has no empty cell for a new pile. |
-| `You do not have that much.` | The dollars you can spend are fewer than the amount. |
+| `You do not have that much.` | The spendable balance is less than the requested amount. |
 | `That item is in a trade.` | Those dollars are sitting in an open trade. |
-| `Money is not ready.` | `fw_money` is not started. |
-| `fw_money is not ready` | The tables are not ready yet. Ask `IsReady`. |
-| `Could not read the cash.` | The balance could not be read. |
-| `Could not save the cash.` | The balance could not be written. Nothing else was kept from that change. |
+| `Money is not ready.` | `fw_money` hasn't started. |
+| `fw_money is not ready` | The tables aren't ready yet — call `IsReady` first. |
+| `Could not read the cash.` | The balance couldn't be read. |
+| `Could not save the cash.` | The balance couldn't be written; nothing else from that change was kept. |
 
-## Commands
+### Commands
 
 | Command | Where | What it does |
 | --- | --- | --- |
-| `fw_givemoney <serverId> <amount>` | Server window, or `/fw_givemoney` by an in-game admin | Calls `AddCash` for that player. `serverId` is their number for this visit. `amount` is whole dollars, from 1 to 100000. A player who is not an admin gets `You are not an admin.` The server window, and that admin's console, get an INFO line when the dollars are given. |
-| `fw_cash <serverId>` | Server window, or `/fw_cash` by an in-game admin | Prints the dollars that player can spend. That is loose piles, plus piles in a pouch they are still carrying. A bag on the ground is not included. A player who is not an admin gets `You are not an admin.` The line names the character when one is selected. |
+| `fw_givemoney <serverId> <amount>` | Server console, or `/fw_givemoney` by an in-game admin | Calls `AddCash` for that player. `amount` is a whole number of dollars from 1 to 100000. A non-admin running the slash command gets `You are not an admin.` A successful grant logs an INFO line to the server console and the admin's own console. |
+| `fw_cash <serverId>` | Server console, or `/fw_cash` by an in-game admin | Prints the dollars that player can spend — loose piles plus piles in a carried pouch, excluding anything on the ground. Names the active character when one is selected. Non-admins get `You are not an admin.` |
 
 ```
 fw_givemoney 1 200
 fw_cash 1
 ```
 
-## Exports the satchel uses
+### Storage-facing exports
 
-A counter does not call these. It takes the cash pile on Sell. The satchel uses these when a pile moves between a character and a storage. The amount is the new balance, including 0.
-
-`source` is not used here. `characterId` is `fw_characters.id`. `storageId` is the storage id from [fw_inventory](/api/fw-inventory), such as `item:` plus a container id, or a chest id.
+These back the satchel's own pile movement between a character and a storage (chest/pouch) — a
+counter doesn't call these directly, since it just takes the cash pile dropped on "Sell." They're
+exposed for other resources that need to read or adjust a balance outside the normal player flow.
+`source` isn't used here: `characterId` is `fw_characters.id`, and `storageId` is the storage id
+from [fw_inventory](/api/fw-inventory) (`item:` plus a container id, or a chest id).
 
 ```lua
 --- The character balance, without creating a row.
@@ -278,4 +316,17 @@ exports.fw_money:HoldsCurrency(storageId)
 exports.fw_money:ForgetStorage(storageId)
 ```
 
-The balance is written before the satchel is saved. If the satchel save fails, the previous balance is put back. The next time the character is selected, a balance that does not match the piles wins, and the piles are rebuilt in stacks of 500. When the satchel is too full to place every dollar, the bag is left as it was and the server window shows a warning.
+### Interaction with `fw_inventory`
+
+`AddItem`/`RemoveItem` on the `cash` item (see [fw_inventory](/api/fw-inventory)) change the same
+underlying balance as `AddCash`/`RemoveCash`, and they queue `cash.in`/`cash.out` facts on
+[fw_guard](/api/fw-guard). `AddCash`/`RemoveCash` already queue that row themselves, so a pile
+change made through them doesn't produce a duplicate log entry. A shop counter takes the cash pile
+the player drops on "Sell" directly; a flat charge with no grid interaction, like the tailor, calls
+`RemoveCash`.
+
+The balance is written before the satchel itself is saved. If the satchel save fails, the previous
+balance is restored. The next time the character is selected, a mismatch between the stored balance
+and the piles actually present resolves in favor of the balance, and piles are rebuilt in stacks of
+500. If the satchel is too full to place every rebuilt dollar, the satchel is left as it was and a
+warning is printed to the server console.
